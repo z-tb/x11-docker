@@ -71,6 +71,7 @@ WITH_BREW        ?= 0
 WITH_SPACECTL    ?= 0
 WITH_GHCLI       ?= 0
 WITH_DOCKER      ?= 1
+WITH_GOLANG      ?= 0
 
 # ----------------------------------------------------------------------
 # supplemental groups for runtime user add to the container user groups
@@ -122,6 +123,7 @@ build: info
 		--build-arg WITH_BREW=$(WITH_BREW) \
 		--build-arg WITH_SPACECTL=$(WITH_SPACECTL) \
 		--build-arg WITH_GHCLI=$(WITH_GHCLI) \
+		--build-arg WITH_GOLANG=$(WITH_GOLANG) \
 		--build-arg WITH_DOCKER=$(WITH_DOCKER) \
 		-t $(IMAGE_NAME):latest -f ./Dockerfile .
 
@@ -147,6 +149,7 @@ rebuild: info
 		--build-arg WITH_BREW=$(WITH_BREW) \
 		--build-arg WITH_SPACECTL=$(WITH_SPACECTL) \
 		--build-arg WITH_GHCLI=$(WITH_GHCLI) \
+		--build-arg WITH_GOLANG=$(WITH_GOLANG) \
 		--build-arg WITH_DOCKER=$(WITH_DOCKER) \
 		-t $(IMAGE_NAME):latest -f ./Dockerfile .
 

@@ -25,6 +25,7 @@ ARG WITH_BREW
 ARG WITH_SPACECTL
 ARG WITH_GHCLI
 ARG WITH_DOCKER
+ARG WITH_GOLANG
 
 # ----------------------------------------------------------------------
 # URLs for external downloads
@@ -244,6 +245,34 @@ RUN if [ "${WITH_DOCKER}" = "1" ]; then \
       printf "\033[0;33mSkipping Docker installation\033[0m\n" && \
       printf "  %-15s : \033[0;33mSkipped\033[0m\n" "Docker" > /tmp/build-report/06b-docker; \
     fi
+
+
+# Install Golang
+# Make Go available to all users and subsequent build steps.
+ENV PATH="/usr/local/go/bin:${PATH}"
+
+RUN if [ "${WITH_GOLANG}" != "0" ]; then \
+     printf "\033[0;32mInstalling Go ${WITH_GOLANG}...\033[0m\n" && \
+     ARCH=$(dpkg --print-architecture) && \
+     case "${ARCH}" in \
+         amd64) GOARCH=amd64 ;; \
+         arm64) GOARCH=arm64 ;; \
+         *) printf "\033[0;31mUnsupported architecture: %s\033[0m\n" "${ARCH}"; exit 1 ;; \
+     esac && \
+      GO_VERSION=$(curl -fsSL "https://go.dev/dl/?mode=json&include=all" | \
+         python3 -c "import json,sys; v='${WITH_GOLANG}'; p=v.split('.'); releases=json.load(sys.stdin); matches=[x['version'] for x in releases if x['stable'] and (x['version']=='go'+v if len(p)>=3 else x['version'].startswith('go'+v+'.'))]; print(matches[0] if matches else sys.exit('No stable Go release found for '+v))") && \
+     curl -fsSL "https://go.dev/dl/${GO_VERSION}.linux-${GOARCH}.tar.gz" -o /tmp/go.tar.gz && \
+     rm -rf /usr/local/go && \
+     tar -C /usr/local -xzf /tmp/go.tar.gz && \
+     rm -f /tmp/go.tar.gz && \
+     ln -sf /usr/local/go/bin/go /usr/local/bin/go && \
+     ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt && \
+     printf "\033[0;32mGo installed OK: %s\033[0m\n" "$(go version)" && \
+     printf "  %-15s : \033[0;32mInstalled OK (%s)\033[0m\n" "Golang" "${GO_VERSION}" > /tmp/build-report/06c-golang; \
+   else \
+     printf "\033[0;33mSkipping Golang installation\033[0m\n" && \
+     printf "  %-15s : \033[0;33mSkipped\033[0m\n" "Golang" > /tmp/build-report/06c-golang; \
+  fi
 
 # ----------------------------------------------------------------------
 # Homebrew / spacectl / GitHub CLI
