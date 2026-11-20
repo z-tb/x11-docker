@@ -1,6 +1,8 @@
 # ----------------------------------------------------------------------
 # Makefile for building and running X11 + Kiro IDE Docker
 # ----------------------------------------------------------------------
+# Optional local settings - don't check into git
+-include .make
 
 # ----------------------------------------------------------------------
 # .make - Your own preferences can be created locally so future pull doesn't overwrite
