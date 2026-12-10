@@ -167,3 +167,8 @@ export GPG_TTY=$(tty)
 # if brew is installed, add this to the user environment
 #------------------------------------------------------------------
 test -f /home/linuxbrew/.linuxbrew/bin/brew && eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+
+#------------------------------------------------------------------
+# use dark mode for all gtk widgets
+#------------------------------------------------------------------
+export GTK_THEME=Adwaita:dark
