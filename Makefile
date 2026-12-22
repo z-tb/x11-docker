@@ -20,6 +20,7 @@
 # ----------------------------------------------------------------------
 IMAGE_NAME       := x11-image
 CONTAINER_NAME   := x11-test
+SOCK_CONTAINER    := $(CONTAINER_NAME)-docksock
 
 # ----------------------------------------------------------------------
 # Host and container paths
@@ -250,8 +251,8 @@ rundock: info host-setup-docker-network
 	docker run -it --rm --shm-size=1g \
 		$(if $(strip $(DOCKER_NETWORK)),--network "$(DOCKER_NETWORK)") \
 		--ipc=host \
-		--name "$(CONTAINER_NAME)" \
-		--hostname "$(IMAGE_NAME)" \
+		--name "$(SOCK_CONTAINER)" \
+		--hostname "$(SOCK_CONTAINER)" \
 		--env DISPLAY="$(DISPLAY)" \
 		--env USER_UID="$(USER_UID)" \
 		--env USER_GROUP_GID="$(USER_GROUP_GID)" \
@@ -272,8 +273,6 @@ rundock: info host-setup-docker-network
 		--volume /etc/localtime:/etc/localtime:ro \
 		--volume /etc/timezone:/etc/timezone:ro \
 		--volume /var/run/docker.sock:/var/run/docker.sock \
-		--gpus all \
-		--volume /dev/dri:/dev/dri \
 		"$(IMAGE_NAME)"
 
 # ----------------------------------------------------------------------
