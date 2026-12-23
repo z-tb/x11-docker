@@ -169,6 +169,14 @@ export GPG_TTY=$(tty)
 test -f /home/linuxbrew/.linuxbrew/bin/brew && eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
 
 #------------------------------------------------------------------
+# if .epassrc is in the user's home directory, source it
+#------------------------------------------------------------------
+if [[ -f "$HOME/.epassrc" && -r "$HOME/.epassrc" ]]; then
+    source "$HOME/.epassrc"
+fi
+
+
+#------------------------------------------------------------------
 # use dark mode for all gtk widgets
 #------------------------------------------------------------------
 export GTK_THEME=Adwaita:dark
