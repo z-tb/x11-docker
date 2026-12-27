@@ -20,13 +20,13 @@
 # ----------------------------------------------------------------------
 IMAGE_NAME       := x11-image
 CONTAINER_NAME   := x11-test
-SOCK_CONTAINER    := $(CONTAINER_NAME)-docksock
+SOCK_CONTAINER   := $(CONTAINER_NAME)-docksock
 
 # ----------------------------------------------------------------------
 # Host and container paths
 # ----------------------------------------------------------------------
-HOST_PATH        := $(HOME)/apps/
-CONT_APP_MNT     := /apps
+HOST_PATH        ?= $(HOME)/apps/
+CONT_APP_MNT     ?= /apps
 
 # ----------------------------------------------------------------------
 # User info
@@ -37,6 +37,7 @@ USER_GROUP_NAME  := $(shell id -gn)
 USER_NAME        := $(shell id -un)
 USER_SHELL       := /bin/bash
 USER_HOME        := $(HOME)
+
 
 # ----------------------------------------------------------------------
 # This is the default displayed username in the container (using specified UID/GID).
@@ -217,7 +218,7 @@ run: info host-setup-docker-network
 		--volume "$(SRC_HOME)/.config/Kiro:/home/$(CON_USER)/.config/Kiro:rw" \
 		--volume "$(SRC_HOME)/.ssh/:/home/$(CON_USER)/.ssh:rw" \
 		--volume /tmp/.X11-unix:/tmp/.X11-unix:rw \
-		--volume "$(HOST_PATH):/apps:rw" \
+		--volume "$(HOST_PATH):$(CONT_APP_MNT):rw" \
 		--volume /etc/localtime:/etc/localtime:ro \
 		--volume /etc/timezone:/etc/timezone:ro \
 		--gpus all \
@@ -269,7 +270,7 @@ rundock: info host-setup-docker-network
 		--volume "$(SRC_HOME)/.config/Kiro:/home/$(CON_USER)/.config/Kiro:rw" \
 		--volume "$(SRC_HOME)/.ssh/:/home/$(CON_USER)/.ssh:rw" \
 		--volume /tmp/.X11-unix:/tmp/.X11-unix:rw \
-		--volume "$(HOST_PATH):/apps:rw" \
+		--volume "$(HOST_PATH):$(CONT_APP_MNT):rw" \
 		--volume /etc/localtime:/etc/localtime:ro \
 		--volume /etc/timezone:/etc/timezone:ro \
 		--volume /var/run/docker.sock:/var/run/docker.sock \
