@@ -146,8 +146,9 @@ ENV LANG=en_US.UTF-8 \
 # ----------------------------------------------------------------------
 # Optional software installs
 # ----------------------------------------------------------------------
-
-# Install Kiro IDE
+# ----------------------------------------------------------------------
+# Install Kiro IDE (if set)
+# ----------------------------------------------------------------------
 RUN if [ "${WITH_KIRO}" = "1" ]; then \
       printf "\033[0;32mFetching latest Kiro IDE version...\033[0m\n" && \
       KIRO_VERSION=$(curl -s https://prod.download.desktop.kiro.dev/stable/metadata-linux-x64-deb-stable.json | jq -r .currentRelease) && \
@@ -167,7 +168,9 @@ RUN if [ "${WITH_KIRO}" = "1" ]; then \
       printf "  %-15s : \033[0;33mSkipped\033[0m\n" "Kiro IDE" > /tmp/build-report/01-kiro; \
     fi    
 
-# Install AWS CLI
+# ----------------------------------------------------------------------
+# Install AWS CLI (if set)
+# ----------------------------------------------------------------------
 RUN if [ "${WITH_AWS_CLI}" = "1" ]; then \
       printf "\033[0;32mDownloading AWS Cli...\033[0m\n" && \
       cd /tmp && curl -fsSL --retry 5 --retry-delay 3 --retry-max-time 60  ${URL_AWS_CLI} -o awscliv2.zip && \
@@ -182,7 +185,9 @@ RUN if [ "${WITH_AWS_CLI}" = "1" ]; then \
       printf "  %-15s : \033[0;33mSkipped\033[0m\n" "AWS CLI" > /tmp/build-report/02-aws; \
     fi
 
-# Install OpenTofu
+# ----------------------------------------------------------------------
+# Install OpenTofu (if set)
+# ----------------------------------------------------------------------
 RUN if [ "${WITH_TOFU}" = "1" ]; then \
       printf "\033[0;32mInstalling OpenTofu...\033[0m\n" && \
       cd /tmp && curl -fsSL --retry 5 --retry-delay 3 --retry-max-time 60  ${URL_TOFU} -o install.sh && \
@@ -194,7 +199,9 @@ RUN if [ "${WITH_TOFU}" = "1" ]; then \
       printf "  %-15s : \033[0;33mSkipped\033[0m\n" "OpenTofu" > /tmp/build-report/03-tofu; \
     fi
 
+# ----------------------------------------------------------------------
 # Install VSCode - latest via apt
+# ----------------------------------------------------------------------
 RUN if [ "${WITH_VSCODE}" = "1" ]; then \
       printf "\033[0;32mInstalling VS Code...\033[0m\n" && \
       cd /tmp && \
@@ -210,8 +217,26 @@ RUN if [ "${WITH_VSCODE}" = "1" ]; then \
       printf "\033[0;33mSkipping VS Code installation\033[0m\n" && \
       printf "  %-15s : \033[0;33mSkipped\033[0m\n" "VS Code" > /tmp/build-report/04-vscode; \
     fi
+    
+# ----------------------------------------------------------------------
+# Managed extension policies for Kiro and VS Code (from private ide-extensions repo).
+# These get cloned from the Makefile since it's a private repo (git+ssh)
+# Installed root-owned and read-only so the container user cannot edit them.
+# The build fails if either file is not valid JSON.
+# ----------------------------------------------------------------------
+COPY ide-extensions/kiro/policy.json /etc/kiro/policy.json
+COPY ide-extensions/vscode/policy.json /etc/vscode/policy.json
+RUN for f in /etc/kiro/policy.json /etc/vscode/policy.json; do \
+      jq empty "$f" || { printf "\033[0;31mInvalid JSON in %s - build failed\033[0m\n" "$f"; exit 1; }; \
+    done && \
+    chown -R root:root /etc/kiro /etc/vscode && \
+    chmod 0755 /etc/kiro /etc/vscode && \
+    chmod 0644 /etc/kiro/policy.json /etc/vscode/policy.json && \
+    printf "  %-15s : \033[0;32mInstalled OK\033[0m\n" "IDE policies" > /tmp/build-report/05-ide-policies
 
-# Install Claude system-wide under /usr/local/bin
+# ----------------------------------------------------------------------
+# Install Claude system-wide under /usr/local/bin (if set)
+# ----------------------------------------------------------------------
 RUN if [ "${WITH_CLAUDE}" = "1" ]; then \
       printf "\033[0;32mInstalling Claude...\033[0m\n" && \
       cd /tmp && curl -fsSL --retry 5 --retry-delay 3 --retry-max-time 60  ${URL_CLAUDE} -o install.sh && \
@@ -226,8 +251,9 @@ RUN if [ "${WITH_CLAUDE}" = "1" ]; then \
       printf "\033[0;33mSkipping Claude installation\033[0m\n" && \
       printf "  %-15s : \033[0;33mSkipped\033[0m\n" "Claude CLI" > /tmp/build-report/06-claude; \
     fi
-
-# Install Docker Engine & CLI
+# ----------------------------------------------------------------------
+# Install Docker Engine & CLI (if set)
+# ----------------------------------------------------------------------
 RUN if [ "${WITH_DOCKER}" = "1" ]; then \
       printf "\033[0;32mConfiguring Docker repository and installing Docker...\033[0m\n" && \
       install -m 0755 -d /etc/apt/keyrings && \
@@ -246,9 +272,9 @@ RUN if [ "${WITH_DOCKER}" = "1" ]; then \
       printf "  %-15s : \033[0;33mSkipped\033[0m\n" "Docker" > /tmp/build-report/06b-docker; \
     fi
 
-
-# Install Golang
-# Make Go available to all users and subsequent build steps.
+# ----------------------------------------------------------------------
+# Install Golang (if set)
+# ----------------------------------------------------------------------
 ENV PATH="/usr/local/go/bin:${PATH}"
 
 RUN if [ "${WITH_GOLANG}" != "0" ]; then \
@@ -296,7 +322,7 @@ RUN if [ "${WITH_BREW}" = "1" ] || [ "${WITH_SPACECTL}" = "1" ] || [ "${WITH_GHC
       printf "  %-15s : \033[0;33mSkipped\033[0m\n" "Homebrew" > /tmp/build-report/07-brew; \
     fi
 
-# Install spacectl via Homebrew
+# Brew: Install spacectl via Homebrew
 RUN if [ "${WITH_SPACECTL}" = "1" ]; then \
       echo 'eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"' >> /etc/bash.bashrc && \
       su - brew -c 'eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)" && \
@@ -310,7 +336,7 @@ RUN if [ "${WITH_SPACECTL}" = "1" ]; then \
       printf "  %-15s : \033[0;33mSkipped\033[0m\n" "spacectl" > /tmp/build-report/08-spacectl; \
     fi
 
-# Install github cli via brew
+# Brew: Install github cli via brew
 RUN if [ "${WITH_GHCLI}" = "1" ]; then \
       grep -qxF 'eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"' /etc/bash.bashrc || \
         echo 'eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"' >> /etc/bash.bashrc && \
@@ -337,7 +363,7 @@ RUN cd /tmp && \
     cd /tmp && rm -rf fonts
 
 # ----------------------------------------------------------------------
-# Chromium Installation & Flag Patching
+# Chromium Installation & runtime flags for container
 # ----------------------------------------------------------------------
 RUN add-apt-repository -y ppa:xtradeb/apps >/dev/null && \
     apt-get update -qq && \
@@ -391,7 +417,7 @@ COPY ./usr/local/bin/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
 # ----------------------------------------------------------------------
-# Networking Capabilities for Non-Root Runtime Diagnostics
+# Networking Capabilities on the container for Non-Root ping ,etc
 # ----------------------------------------------------------------------
 RUN setcap cap_net_raw+ep $(readlink -f $(which ping))        && \
     setcap cap_net_raw+ep $(readlink -f $(which traceroute))

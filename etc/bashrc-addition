@@ -142,8 +142,11 @@ function pcol() {
      BOLD_YELLOW='\[\e[1;33;40m\]'
       LIGHT_GRAY='\[\e[0;37;40m\]'
 
+    # Whale gets a warning marker when the host docker socket is mounted (rundock)
+    WHALE='🐳'
+    [ -S /var/run/docker.sock ] && WHALE='🐳⚠️'
     # Build prompt components
-    TIME_DATE="[${BOLD_PURPLE}\$(date '+%I:%M')${RESET} ✖️ 🐳 ${BOLD_MAGENTA}\$(date '+%D')\$(display_git_branch)${BOLD_CYAN}]${RESET}"
+    TIME_DATE="[${BOLD_PURPLE}\$(date '+%I:%M')${RESET} ${WHALE} ${BOLD_MAGENTA}\$(date '+%D')\$(display_git_branch)${BOLD_CYAN}]${RESET}"
     USER_HOST="[${BOLD_YELLOW}\u${BOLD_GREEN}@${BOLD_MAGENTA}\h${LIGHT_GRAY} \w${BOLD_CYAN}]${RESET}"
     PCHAR="${LIGHT_GRAY}${PCHAR}${RESET}"
 

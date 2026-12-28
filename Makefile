@@ -19,13 +19,13 @@
 # Image / container names
 # ----------------------------------------------------------------------
 IMAGE_NAME       := x11-image
-CONTAINER_NAME   := x11-test
+CONTAINER_NAME   := x11-kiro
 SOCK_CONTAINER   := $(CONTAINER_NAME)-docksock
 
 # ----------------------------------------------------------------------
-# Host and container paths
+# writable project path and container mount location
 # ----------------------------------------------------------------------
-HOST_PATH        ?= $(HOME)/apps/
+APP_PATH         ?= $(HOME)/apps/
 CONT_APP_MNT     ?= /apps
 
 # ----------------------------------------------------------------------
@@ -99,6 +99,7 @@ done | sed 's/,$$//')
 # ----------------------------------------------------------------------
 # Set your Docker Hub username (for rundock target), or override
 # on CLI: make push DOCKER_USER=foo
+# Tip: can also be set in .make
 # ----------------------------------------------------------------------
 DOCKER_USER ?= $(USER_NAME)
 
@@ -117,10 +118,27 @@ host-setup-docker-network:
 	fi
 
 # ----------------------------------------------------------------------
+# Update the private ide-extensions repo (Kiro/VS Code extension policies)
+# that the Dockerfile copies into /etc/kiro and /etc/vscode.
+# Override the location with IDE_EXT_DIR, or the clone URL with IDE_EXT_REPO.
+# ----------------------------------------------------------------------
+IDE_EXT_DIR  ?= ide-extensions
+IDE_EXT_REPO ?= git@github.com:wslh-bio/ide-extensions.git
+.PHONY: ide-extensions-update
+ide-extensions-update:
+	@if [ -d "$(IDE_EXT_DIR)/.git" ]; then \
+		printf '$(CYAN)Updating $(IDE_EXT_DIR)$(RESET)\n'; \
+		git -C "$(IDE_EXT_DIR)" pull --ff-only || { echo "ERROR: could not update $(IDE_EXT_DIR)"; exit 1; }; \
+	else \
+		printf '$(CYAN)Cloning $(IDE_EXT_REPO) into $(IDE_EXT_DIR)$(RESET)\n'; \
+		git clone --depth=1 "$(IDE_EXT_REPO)" "$(IDE_EXT_DIR)" || { echo "ERROR: could not clone $(IDE_EXT_REPO)"; exit 1; }; \
+	fi
+	
+# ----------------------------------------------------------------------
 # Build the Docker image using cached layers (normal build)
 # Passes host user information and optional install flags into the image.
 # ----------------------------------------------------------------------
-build: info
+build: info ide-extensions-update
 	docker build --progress=plain \
 		--build-arg USER_UID=$(USER_UID) \
 		--build-arg USER_GROUP_GID=$(USER_GROUP_GID) \
@@ -146,7 +164,7 @@ build: info
 # Rebuild the image without cache
 # Useful when Dockerfile changes or when forcing a clean rebuild.
 # ----------------------------------------------------------------------
-rebuild: info
+rebuild: info ide-extensions-update
 	docker build --pull --no-cache --progress=plain\
 		--build-arg USER_UID=$(USER_UID) \
 		--build-arg USER_GROUP_GID=$(USER_GROUP_GID) \
@@ -170,18 +188,21 @@ rebuild: info
 
 
 # ----------------------------------------------------------------------
-# Stop container by name
+# Stop containers by name
 # ----------------------------------------------------------------------
 stop:
-	docker stop $(CONTAINER_NAME)
+	-docker stop $(CONTAINER_NAME)
+stopdock:
+	-docker stop $(SOCK_CONTAINER)
 
 
 # ----------------------------------------------------------------------
-# Remove container and image (ignore errors)
+# Remove containers and images (ignore errors)
 # ----------------------------------------------------------------------
-clean:
-	docker rm $(CONTAINER_NAME) || true
-	docker rmi $(IMAGE_NAME) || true
+clean: stop
+	-docker rm $(CONTAINER_NAME)
+	-docker rm $(SOCK_CONTAINER)
+	-docker rmi $(IMAGE_NAME)
 
 
 # ----------------------------------------------------------------------
@@ -189,7 +210,6 @@ clean:
 # ----------------------------------------------------------------------
 connect:
 	docker exec -it $(CONTAINER_NAME) /bin/bash
-
 
 # ----------------------------------------------------------------------
 # Run the container and start the interactive session for Kiro
@@ -222,17 +242,13 @@ run: info host-setup-docker-network
 		--env USER_HOME="/home/$(CON_USER)" \
 		--env USER_GROUPS="$(SUPP_GROUPS)" \
 		$(SSH_FORWARD_FLAGS) \
-		--volume "./scratch:/scratch:rw" \
-		--volume "$(SRC_HOME)/.kiro:/home/$(CON_USER)/.kiro:rw" \
-		--volume "$(SRC_HOME)/bash:/home/$(CON_USER)/bash:rw" \
-		--volume "$(HOME)/.gitconfig:/home/$(CON_USER)/.gitconfig:rw" \
-		--volume "$(SRC_HOME)/.config/Kiro:/home/$(CON_USER)/.config/Kiro:rw" \
-		--volume "$(SRC_HOME)/.ssh/:/home/$(CON_USER)/.ssh:rw" \
 		--volume /tmp/.X11-unix:/tmp/.X11-unix:rw \
-		--volume "$(HOST_PATH):$(CONT_APP_MNT):rw" \
+		--volume "$(SRC_HOME):/home/$(CON_USER):rw" \
+		--volume "$(APP_PATH):$(CONT_APP_MNT):rw" \
+		--volume "./scratch:/scratch:rw" \
 		--volume /etc/localtime:/etc/localtime:ro \
 		--volume /etc/timezone:/etc/timezone:ro \
-		--volume /dev/dri:/dev/dri \
+		--volume /dev/dri:/dev/dri:rw \
 		"$(IMAGE_NAME)"
 
 
@@ -273,16 +289,13 @@ rundock: info host-setup-docker-network
 		--env USER_HOME="/home/$(CON_USER)" \
 		--env USER_GROUPS="$(SUPP_GROUPS)" \
 		$(SSH_FORWARD_FLAGS) \
-		--volume "./scratch:/scratch:rw" \
-		--volume "$(SRC_HOME)/.kiro:/home/$(CON_USER)/.kiro:rw" \
-		--volume "$(SRC_HOME)/bash:/home/$(CON_USER)/bash:rw" \
-		--volume "$(HOME)/.gitconfig:/home/$(CON_USER)/.gitconfig:rw" \
-		--volume "$(SRC_HOME)/.config/Kiro:/home/$(CON_USER)/.config/Kiro:rw" \
-		--volume "$(SRC_HOME)/.ssh/:/home/$(CON_USER)/.ssh:rw" \
 		--volume /tmp/.X11-unix:/tmp/.X11-unix:rw \
-		--volume "$(HOST_PATH):$(CONT_APP_MNT):rw" \
+		--volume "$(SRC_HOME):/home/$(CON_USER):rw" \
+		--volume "$(APP_PATH):$(CONT_APP_MNT):rw" \
+		--volume "./scratch:/scratch:rw" \
 		--volume /etc/localtime:/etc/localtime:ro \
 		--volume /etc/timezone:/etc/timezone:ro \
+		--volume /dev/dri:/dev/dri:rw \
 		--volume /var/run/docker.sock:/var/run/docker.sock \
 		"$(IMAGE_NAME)"
 
