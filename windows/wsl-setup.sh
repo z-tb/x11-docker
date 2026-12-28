@@ -15,11 +15,13 @@
 #   3. Installs Docker Engine from Docker's official apt repo
 #   4. Adds you to the docker group
 #   5. Enables systemd in /etc/wsl.conf (so dockerd runs as a service)
-#   6. Creates /etc/timezone if missing (the Makefile bind-mounts it)
-#   7. Checks GUI (WSLg) and GPU (/dev/dri) prerequisites
-#   8. Guides you through SSH key + ssh-agent setup (needed for the private
+#   6. Sets the Docker address pool (default 192.168.250.0/24) used for all
+#      docker networks, carved into /28s ('kironet' takes one of them)
+#   7. Creates /etc/timezone if missing (the Makefile bind-mounts it)
+#   8. Checks GUI (WSLg) and GPU (/dev/dri) prerequisites
+#   9. Guides you through SSH key + ssh-agent setup (needed for the private
 #      ide-extensions repo and for agent forwarding into the container)
-#   9. Offers to clone the x11-docker repo (asks for a destination directory)
+#   10. Offers to clone the x11-docker repo (asks for a destination directory)
 # ----------------------------------------------------------------------
 set -uo pipefail
 
@@ -63,7 +65,7 @@ die() { log.error "$1"; exit 1; }
 # ----------------------------------------------------------------------
 # 1. Environment checks
 # ----------------------------------------------------------------------
-log.step "1/9 Checking environment"
+log.step "1/10 Checking environment"
 
 [ "$(id -u)" -ne 0 ] || die "Run as your normal user, not root. The script calls sudo where needed."
 
@@ -100,7 +102,7 @@ run "sudo access works" sudo -v || die "sudo is required."
 #    iptables                           : used by host-setup-docker-network.py
 #    ca-certificates, curl, gnupg       : needed to add Docker's apt repo
 # ----------------------------------------------------------------------
-log.step "2/9 Installing base packages"
+log.step "2/10 Installing base packages"
 
 run "Update apt package index" sudo apt-get update || die "apt-get update failed."
 run "Install base packages" sudo apt-get install -y \
@@ -112,7 +114,7 @@ run "Install base packages" sudo apt-get install -y \
 #    Installed inside WSL (not Docker Desktop) so the iptables isolation
 #    rules are applied on the same kernel as the Docker daemon.
 # ----------------------------------------------------------------------
-log.step "3/9 Installing Docker Engine"
+log.step "3/10 Installing Docker Engine"
 
 if command -v docker >/dev/null 2>&1 && dpkg -s docker-ce >/dev/null 2>&1; then
     log.ok "Docker Engine already installed ($(docker --version 2>/dev/null))"
@@ -139,7 +141,7 @@ fi
 # ----------------------------------------------------------------------
 # 4. docker group (the Makefile reads it with: getent group docker)
 # ----------------------------------------------------------------------
-log.step "4/9 Configuring the docker group"
+log.step "4/10 Configuring the docker group"
 
 getent group docker >/dev/null || run "Create docker group" sudo groupadd docker || die "groupadd failed."
 if id -nG "$USER" | tr ' ' '\n' | grep -qx docker; then
@@ -152,7 +154,7 @@ fi
 # ----------------------------------------------------------------------
 # 5. systemd in WSL so the docker service starts automatically
 # ----------------------------------------------------------------------
-log.step "5/9 Enabling systemd in /etc/wsl.conf"
+log.step "5/10 Enabling systemd in /etc/wsl.conf"
 
 if [ "$(ps -p 1 -o comm= 2>/dev/null)" = "systemd" ]; then
     log.ok "systemd is already running as PID 1"
@@ -177,9 +179,85 @@ else
 fi
 
 # ----------------------------------------------------------------------
-# 6. /etc/timezone (bind-mounted read-only by 'make run')
+# 6. Docker address pool
+#    usr/local/bin/host-setup-docker-network.py (run by 'make run') creates the
+#    isolated 'kironet' network. It takes a subnet from "default-address-pools"
+#    in /etc/docker/daemon.json, and stops to ask for one when none is set.
+#    The pool "base" is the whole range Docker may use for its networks. "size"
+#    is the prefix length of each network carved from it: a /24 base with size
+#    28 holds 16 networks of 14 addresses. 'kironet' takes one /28 and the rest
+#    stay available for other networks (for example compose projects).
 # ----------------------------------------------------------------------
-log.step "6/9 Checking /etc/timezone"
+log.step "6/10 Docker address pool"
+
+DAEMON_JSON="/etc/docker/daemon.json"
+DEFAULT_POOL="192.168.250.0/24"
+
+# Returns 0 if $1 is an IPv4 CIDR that overlaps no existing route.
+# 'ip route show root' lists routes inside the range, 'match' lists routes
+# that cover it. 'ip' itself rejects bad octets and prefix lengths.
+pool_is_free() {
+    local cidr="$1" found
+    if ! [[ "$cidr" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ ]] || ! ip -4 route show root "$cidr" >/dev/null 2>&1; then
+        log.warn "'$cidr' is not a valid IPv4 CIDR (example: $DEFAULT_POOL)."
+        return 1
+    fi
+    found="$( (ip -4 route show root "$cidr"; ip -4 route show match "$cidr") | grep -v '^default' )"
+    if [ -n "$found" ]; then
+        log.warn "'$cidr' overlaps existing route(s):"
+        printf '    %s\n' "$found"
+        return 1
+    fi
+    return 0
+}
+
+CURRENT="$(sudo cat "$DAEMON_JSON" 2>/dev/null | tr -d '[:space:]')"
+
+if printf '%s' "$CURRENT" | grep -q 'default-address-pools'; then
+    log.ok "default-address-pools already set in $DAEMON_JSON (leaving it unchanged)"
+else
+    POOL_CIDR="$DEFAULT_POOL"
+    if [ -t 0 ]; then
+        log.info "Docker needs a private address range for its networks ('kironet' will take a /28 of it). It must not collide with your office, VPN or home networks."
+        while true; do
+            read -r -p "Subnet for docker networks [${DEFAULT_POOL}]: " POOL_CIDR
+            POOL_CIDR="${POOL_CIDR:-$DEFAULT_POOL}"
+            pool_is_free "$POOL_CIDR" && break
+        done
+    elif ! pool_is_free "$POOL_CIDR"; then
+        note_warn "Default pool $POOL_CIDR is unusable here. Set default-address-pools in $DAEMON_JSON by hand."
+        POOL_CIDR=""
+    fi
+
+    if [ -n "$POOL_CIDR" ]; then
+        PREFIX="${POOL_CIDR#*/}"
+        POOL_SIZE=$(( PREFIX > 28 ? PREFIX : 28 ))
+        POOL_JSON="$(printf '"default-address-pools": [ { "base": "%s", "size": %s } ]' "$POOL_CIDR" "$POOL_SIZE")"
+        if [ -z "$CURRENT" ] || [ "$CURRENT" = "{}" ]; then
+            run "Create /etc/docker" sudo mkdir -p /etc/docker || note_warn "Could not create /etc/docker."
+            printf '%s  $ write %s%s\n' "$BWHITE" "$DAEMON_JSON" "$RESET"
+            if printf '{\n  %s\n}\n' "$POOL_JSON" | sudo tee "$DAEMON_JSON" >/dev/null; then
+                log.ok "Docker address pool set to $POOL_CIDR (networks of /$POOL_SIZE)"
+                if [ "$(ps -p 1 -o comm= 2>/dev/null)" = "systemd" ] && systemctl is-active --quiet docker; then
+                    run "Restart docker to apply the pool" sudo systemctl restart docker || note_warn "Could not restart docker. Run: sudo systemctl restart docker"
+                else
+                    log.info "Docker is not running yet. The pool applies when it starts."
+                fi
+            else
+                note_warn "Could not write $DAEMON_JSON."
+            fi
+        else
+            # Other settings exist. Merging JSON by hand is safer than guessing.
+            note_warn "$DAEMON_JSON already has other settings. Add this line inside the top-level { }, then run: sudo systemctl restart docker"
+            printf '    %s\n' "$POOL_JSON"
+        fi
+    fi
+fi
+
+# ----------------------------------------------------------------------
+# 7. /etc/timezone (bind-mounted read-only by 'make run')
+# ----------------------------------------------------------------------
+log.step "7/10 Checking /etc/timezone"
 
 if [ -f /etc/timezone ]; then
     log.ok "/etc/timezone exists ($(cat /etc/timezone))"
@@ -198,9 +276,9 @@ else
 fi
 
 # ----------------------------------------------------------------------
-# 7. GUI and GPU checks (report only, nothing is changed)
+# 8. GUI and GPU checks (report only, nothing is changed)
 # ----------------------------------------------------------------------
-log.step "7/9 Checking GUI and GPU prerequisites"
+log.step "8/10 Checking GUI and GPU prerequisites"
 
 if [ -n "${DISPLAY:-}" ]; then
     log.ok "DISPLAY is set (${DISPLAY})"
@@ -222,7 +300,7 @@ fi
 
 
 # ----------------------------------------------------------------------
-# 8. SSH key and ssh-agent (guided)
+# 9. SSH key and ssh-agent (guided)
 #    Why it matters:
 #      - 'make build' clones the private ide-extensions repo over SSH
 #      - 'make run' forwards the host ssh-agent socket into the container,
@@ -230,7 +308,7 @@ fi
 #    The agent is started once per WSL session through a block in ~/.bashrc
 #    (fixed socket at ~/.ssh/agent.sock), so every terminal shares it.
 # ----------------------------------------------------------------------
-log.step "8/9 SSH key and ssh-agent"
+log.step "9/10 SSH key and ssh-agent"
 
 SSH_KEY="$HOME/.ssh/id_ed25519"
 AGENT_SOCK="$HOME/.ssh/agent.sock"
@@ -340,9 +418,9 @@ BASHRC_EOF
 fi
 
 # ----------------------------------------------------------------------
-# 9. Offer to clone the repo (HTTPS, so no SSH key is needed for this step)
+# 10. Offer to clone the repo (HTTPS, so no SSH key is needed for this step)
 # ----------------------------------------------------------------------
-log.step "9/9 Cloning the x11-docker repository"
+log.step "10/10 Cloning the x11-docker repository"
 
 REPO_URL="https://github.com/z-tb/x11-docker"
 CLONE_DIR=""
