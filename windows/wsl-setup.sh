@@ -22,6 +22,8 @@
 #   9. Guides you through SSH key + ssh-agent setup (needed for the private
 #      ide-extensions repo and for agent forwarding into the container)
 #   10. Offers to clone the x11-docker repo (asks for a destination directory)
+#   11. Asks whether to use the private ide-extensions policies. If not, it
+#       creates empty stand-in policy files so the image builds without them
 # ----------------------------------------------------------------------
 set -uo pipefail
 
@@ -65,7 +67,7 @@ die() { log.error "$1"; exit 1; }
 # ----------------------------------------------------------------------
 # 1. Environment checks
 # ----------------------------------------------------------------------
-log.step "1/10 Checking environment"
+log.step "1/11 Checking environment"
 
 [ "$(id -u)" -ne 0 ] || die "Run as your normal user, not root. The script calls sudo where needed."
 
@@ -102,7 +104,7 @@ run "sudo access works" sudo -v || die "sudo is required."
 #    iptables                           : used by host-setup-docker-network.py
 #    ca-certificates, curl, gnupg       : needed to add Docker's apt repo
 # ----------------------------------------------------------------------
-log.step "2/10 Installing base packages"
+log.step "2/11 Installing base packages"
 
 run "Update apt package index" sudo apt-get update || die "apt-get update failed."
 run "Install base packages" sudo apt-get install -y \
@@ -114,7 +116,7 @@ run "Install base packages" sudo apt-get install -y \
 #    Installed inside WSL (not Docker Desktop) so the iptables isolation
 #    rules are applied on the same kernel as the Docker daemon.
 # ----------------------------------------------------------------------
-log.step "3/10 Installing Docker Engine"
+log.step "3/11 Installing Docker Engine"
 
 if command -v docker >/dev/null 2>&1 && dpkg -s docker-ce >/dev/null 2>&1; then
     log.ok "Docker Engine already installed ($(docker --version 2>/dev/null))"
@@ -141,7 +143,7 @@ fi
 # ----------------------------------------------------------------------
 # 4. docker group (the Makefile reads it with: getent group docker)
 # ----------------------------------------------------------------------
-log.step "4/10 Configuring the docker group"
+log.step "4/11 Configuring the docker group"
 
 getent group docker >/dev/null || run "Create docker group" sudo groupadd docker || die "groupadd failed."
 if id -nG "$USER" | tr ' ' '\n' | grep -qx docker; then
@@ -154,7 +156,7 @@ fi
 # ----------------------------------------------------------------------
 # 5. systemd in WSL so the docker service starts automatically
 # ----------------------------------------------------------------------
-log.step "5/10 Enabling systemd in /etc/wsl.conf"
+log.step "5/11 Enabling systemd in /etc/wsl.conf"
 
 if [ "$(ps -p 1 -o comm= 2>/dev/null)" = "systemd" ]; then
     log.ok "systemd is already running as PID 1"
@@ -188,7 +190,7 @@ fi
 #    28 holds 16 networks of 14 addresses. 'kironet' takes one /28 and the rest
 #    stay available for other networks (for example compose projects).
 # ----------------------------------------------------------------------
-log.step "6/10 Docker address pool"
+log.step "6/11 Docker address pool"
 
 DAEMON_JSON="/etc/docker/daemon.json"
 DEFAULT_POOL="192.168.250.0/24"
@@ -257,7 +259,7 @@ fi
 # ----------------------------------------------------------------------
 # 7. /etc/timezone (bind-mounted read-only by 'make run')
 # ----------------------------------------------------------------------
-log.step "7/10 Checking /etc/timezone"
+log.step "7/11 Checking /etc/timezone"
 
 if [ -f /etc/timezone ]; then
     log.ok "/etc/timezone exists ($(cat /etc/timezone))"
@@ -278,7 +280,7 @@ fi
 # ----------------------------------------------------------------------
 # 8. GUI and GPU checks (report only, nothing is changed)
 # ----------------------------------------------------------------------
-log.step "8/10 Checking GUI and GPU prerequisites"
+log.step "8/11 Checking GUI and GPU prerequisites"
 
 if [ -n "${DISPLAY:-}" ]; then
     log.ok "DISPLAY is set (${DISPLAY})"
@@ -308,8 +310,9 @@ fi
 #    The agent is started once per WSL session through a block in ~/.bashrc
 #    (fixed socket at ~/.ssh/agent.sock), so every terminal shares it.
 # ----------------------------------------------------------------------
-log.step "9/10 SSH key and ssh-agent"
+log.step "9/11 SSH key and ssh-agent"
 
+IDE_ACCESS=0
 SSH_KEY="$HOME/.ssh/id_ed25519"
 AGENT_SOCK="$HOME/.ssh/agent.sock"
 BASHRC="$HOME/.bashrc"
@@ -319,6 +322,7 @@ MARK_END="# <<< wsl-setup ssh-agent <<<"
 ssh_skip_warning() {
     note_warn "SSH setup skipped. Until it is done:"
     log.warn "  - 'make build' cannot clone the private ide-extensions repo (git@github.com:wslh-bio/ide-extensions.git)"
+    log.warn "    (step 11 lets you build without it)"
     log.warn "  - 'make run' starts without SSH agent forwarding (SSH_AUTH_SOCK empty)"
     log.warn "  - git over SSH inside the container will not work"
     log.warn "Re-run this script, or use ssh-keygen and ssh-add yourself."
@@ -406,6 +410,7 @@ BASHRC_EOF
                     fi
                     if git ls-remote git@github.com:wslh-bio/ide-extensions.git >/dev/null 2>&1; then
                         log.ok "Access to the private ide-extensions repo confirmed"
+                        IDE_ACCESS=1
                     else
                         note_warn "Cannot read wslh-bio/ide-extensions. Check org membership, SSO authorization of the key, and 'make build' will fail until fixed."
                     fi
@@ -420,7 +425,7 @@ fi
 # ----------------------------------------------------------------------
 # 10. Offer to clone the repo (HTTPS, so no SSH key is needed for this step)
 # ----------------------------------------------------------------------
-log.step "10/10 Cloning the x11-docker repository"
+log.step "10/11 Cloning the x11-docker repository"
 
 REPO_URL="https://github.com/z-tb/x11-docker"
 CLONE_DIR=""
@@ -453,6 +458,63 @@ else
 fi
 
 # ----------------------------------------------------------------------
+# 11. Private ide-extensions policies (optional)
+#     The Dockerfile copies ide-extensions/kiro/policy.json and
+#     ide-extensions/vscode/policy.json into the image (/etc/kiro, /etc/vscode)
+#     and checks that they are valid JSON. Normally 'make build' clones them
+#     from the private repo over SSH. Without access, empty stand-ins let the
+#     image build, and 'make -o ide-extensions-update build' skips the clone.
+#     Empty policies mean NO extension restrictions are applied in the container.
+# ----------------------------------------------------------------------
+log.step "11/11 IDE extension policies (ide-extensions)"
+
+BUILD_CMD="make build"
+REPO_DIR="$CLONE_DIR"
+if [ -z "$REPO_DIR" ] && [ -f "$SCRIPT_DIR/../Makefile" ]; then
+    REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+fi
+
+if [ ! -t 0 ]; then
+    log.info "Not an interactive terminal, skipping. Without access to the private repo, run these in the repo root:"
+    log.info "  mkdir -p ide-extensions/kiro ide-extensions/vscode && echo '{}' | tee ide-extensions/kiro/policy.json > ide-extensions/vscode/policy.json"
+    log.info "  make -o ide-extensions-update build"
+elif [ -z "$REPO_DIR" ]; then
+    log.info "No x11-docker checkout found, so there is nothing to set up here. Run this script again after cloning."
+else
+    if [ "$IDE_ACCESS" -eq 1 ]; then DEFAULT_ANSWER="Y"; PROMPT_HINT="[Y/n]"; else DEFAULT_ANSWER="N"; PROMPT_HINT="[y/N]"; fi
+    log.info "The image installs managed Kiro/VS Code extension policies from the private wslh-bio/ide-extensions repo."
+    read -r -p "Use the ide-extensions policies? (needs SSH access to the private repo) ${PROMPT_HINT} " ANSWER
+    case "${ANSWER:-$DEFAULT_ANSWER}" in
+        [Yy]*)
+            if [ "$IDE_ACCESS" -eq 1 ]; then
+                log.ok "'make build' will fetch the policies from the private repo"
+            else
+                note_warn "Access to the private repo was not confirmed. 'make build' fails until your SSH key can read wslh-bio/ide-extensions."
+            fi
+            ;;
+        *)
+            log.info "Creating empty stand-in policy files in $REPO_DIR/ide-extensions (this directory is gitignored)"
+            if run "Create policy directories" mkdir -p "$REPO_DIR/ide-extensions/kiro" "$REPO_DIR/ide-extensions/vscode"; then
+                for f in kiro vscode; do
+                    POLICY="$REPO_DIR/ide-extensions/$f/policy.json"
+                    if [ -s "$POLICY" ]; then
+                        log.ok "$f/policy.json already exists (keeping it)"
+                    elif printf '{}\n' > "$POLICY"; then
+                        log.ok "Created empty $f/policy.json"
+                    else
+                        note_warn "Could not write $POLICY"
+                    fi
+                done
+                BUILD_CMD="make -o ide-extensions-update build"
+                note_warn "No extension restrictions will be applied in the container (empty policies). Get access to the private repo if your organization requires them."
+            else
+                note_warn "Could not create the policy directories."
+            fi
+            ;;
+    esac
+fi
+
+# ----------------------------------------------------------------------
 # Summary
 # ----------------------------------------------------------------------
 printf '\n%s======================= SUMMARY =======================%s\n' "$CYAN" "$RESET"
@@ -470,7 +532,7 @@ if [ "${SSH_CONFIGURED:-0}" -eq 1 ]; then
     log.info "Open a new terminal (or run: source ~/.bashrc) so SSH_AUTH_SOCK is set before 'make run'."
 fi
 if [ -n "$CLONE_DIR" ]; then
-    log.info "Next: cd $CLONE_DIR && make build && make run"
+    log.info "Next: cd $CLONE_DIR && $BUILD_CMD && make run"
 else
-    log.info "Next: cd to the repo and run: make build && make run"
+    log.info "Next: cd to the repo and run: $BUILD_CMD && make run"
 fi
