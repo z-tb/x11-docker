@@ -1,0 +1,398 @@
+#!/usr/bin/env bash
+# ----------------------------------------------------------------------
+# windows/wsl-setup.sh
+#
+# One-time setup of an Ubuntu WSL2 distro so x11-docker can build and run.
+# Run this INSIDE the WSL distro as your normal user (it uses sudo):
+#
+#     ./windows/wsl-setup.sh
+#
+# Safe to re-run: each step checks whether it is already done.
+#
+# What it does:
+#   1. Checks the environment (not root, Ubuntu, WSL2, repo not on /mnt/c)
+#   2. Installs the packages the Makefile and network script need
+#   3. Installs Docker Engine from Docker's official apt repo
+#   4. Adds you to the docker group
+#   5. Enables systemd in /etc/wsl.conf (so dockerd runs as a service)
+#   6. Creates /etc/timezone if missing (the Makefile bind-mounts it)
+#   7. Checks GUI (WSLg) and GPU (/dev/dri) prerequisites
+#   8. Guides you through SSH key + ssh-agent setup (needed for the private
+#      ide-extensions repo and for agent forwarding into the container)
+#   9. Offers to clone the x11-docker repo (asks for a destination directory)
+# ----------------------------------------------------------------------
+set -uo pipefail
+
+# ----------------------------------------------------------------------
+# Logging helpers: single place to control output format
+# ----------------------------------------------------------------------
+RED=$'\033[0;31m'
+GREEN=$'\033[0;32m'
+YELLOW=$'\033[0;33m'
+CYAN=$'\033[0;36m'
+BWHITE=$'\033[1;37m'
+RESET=$'\033[0m'
+
+log.step()  { printf '\n%s==> %s%s\n' "$CYAN" "$1" "$RESET"; }
+log.info()  { printf '%s[INFO]%s %s\n' "$CYAN" "$RESET" "$1"; }
+log.ok()    { printf '%s[ OK ]%s %s\n' "$GREEN" "$RESET" "$1"; }
+log.warn()  { printf '%s[WARN]%s %s\n' "$YELLOW" "$RESET" "$1"; }
+log.error() { printf '%s[FAIL]%s %s\n' "$RED" "$RESET" "$1" >&2; }
+
+# Count of items the user must act on after the script finishes
+NEEDS_RESTART=0
+WARNINGS=0
+note_warn() { log.warn "$1"; WARNINGS=$((WARNINGS + 1)); }
+
+# Run a command, show it, and report success or failure.
+# Usage: run "description" command args...
+run() {
+    local desc="$1"; shift
+    printf '%s  $ %s%s\n' "$BWHITE" "$*" "$RESET"
+    if "$@"; then
+        log.ok "$desc"
+        return 0
+    fi
+    log.error "$desc (command failed: $*)"
+    return 1
+}
+
+# Stop the script on a fatal error, after logging it
+die() { log.error "$1"; exit 1; }
+
+# ----------------------------------------------------------------------
+# 1. Environment checks
+# ----------------------------------------------------------------------
+log.step "1/9 Checking environment"
+
+[ "$(id -u)" -ne 0 ] || die "Run as your normal user, not root. The script calls sudo where needed."
+
+if [ -r /etc/os-release ]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+else
+    die "/etc/os-release not found. This script supports Ubuntu."
+fi
+[ "${ID:-}" = "ubuntu" ] || die "Detected '${ID:-unknown}'. This script supports Ubuntu only."
+log.ok "Ubuntu ${VERSION_ID:-?} (${VERSION_CODENAME:-?})"
+
+if grep -qi microsoft /proc/version 2>/dev/null; then
+    log.ok "Running inside WSL"
+else
+    note_warn "This does not look like WSL. Continuing anyway."
+fi
+
+if [ -n "${WSL_INTEROP:-}" ] || [ -d /run/WSL ]; then
+    log.ok "WSL2 interop detected"
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+case "$SCRIPT_DIR" in
+    /mnt/*) note_warn "Repo is on the Windows drive ($SCRIPT_DIR). Move it under your Linux home (for example ~/apps) for much better file performance." ;;
+    *)      log.ok "Repo is on the Linux filesystem ($SCRIPT_DIR)" ;;
+esac
+
+run "sudo access works" sudo -v || die "sudo is required."
+
+# ----------------------------------------------------------------------
+# 2. Base packages
+#    make, python3, git, openssh-client : used by the Makefile
+#    iptables                           : used by host-setup-docker-network.py
+#    ca-certificates, curl, gnupg       : needed to add Docker's apt repo
+# ----------------------------------------------------------------------
+log.step "2/9 Installing base packages"
+
+run "Update apt package index" sudo apt-get update || die "apt-get update failed."
+run "Install base packages" sudo apt-get install -y \
+    make python3 git openssh-client iptables sudo \
+    ca-certificates curl gnupg || die "Base package install failed."
+
+# ----------------------------------------------------------------------
+# 3. Docker Engine from Docker's official apt repo
+#    Installed inside WSL (not Docker Desktop) so the iptables isolation
+#    rules are applied on the same kernel as the Docker daemon.
+# ----------------------------------------------------------------------
+log.step "3/9 Installing Docker Engine"
+
+if command -v docker >/dev/null 2>&1 && dpkg -s docker-ce >/dev/null 2>&1; then
+    log.ok "Docker Engine already installed ($(docker --version 2>/dev/null))"
+else
+    KEYRING=/etc/apt/keyrings/docker.asc
+    run "Create keyring directory" sudo install -m 0755 -d /etc/apt/keyrings || die "Could not create /etc/apt/keyrings."
+    run "Download Docker GPG key" sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o "$KEYRING" || die "Could not download Docker GPG key."
+    run "Make key readable" sudo chmod a+r "$KEYRING" || die "chmod on $KEYRING failed."
+
+    REPO_LINE="deb [arch=$(dpkg --print-architecture) signed-by=$KEYRING] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable"
+    printf '%s  $ write /etc/apt/sources.list.d/docker.list%s\n' "$BWHITE" "$RESET"
+    if echo "$REPO_LINE" | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null; then
+        log.ok "Docker apt repository added"
+    else
+        die "Could not write /etc/apt/sources.list.d/docker.list."
+    fi
+
+    run "Refresh apt package index" sudo apt-get update || die "apt-get update failed."
+    run "Install Docker packages" sudo apt-get install -y \
+        docker-ce docker-ce-cli containerd.io \
+        docker-buildx-plugin docker-compose-plugin || die "Docker install failed."
+fi
+
+# ----------------------------------------------------------------------
+# 4. docker group (the Makefile reads it with: getent group docker)
+# ----------------------------------------------------------------------
+log.step "4/9 Configuring the docker group"
+
+getent group docker >/dev/null || run "Create docker group" sudo groupadd docker || die "groupadd failed."
+if id -nG "$USER" | tr ' ' '\n' | grep -qx docker; then
+    log.ok "$USER is already in the docker group"
+else
+    run "Add $USER to docker group" sudo usermod -aG docker "$USER" || die "usermod failed."
+    NEEDS_RESTART=1
+fi
+
+# ----------------------------------------------------------------------
+# 5. systemd in WSL so the docker service starts automatically
+# ----------------------------------------------------------------------
+log.step "5/9 Enabling systemd in /etc/wsl.conf"
+
+if [ "$(ps -p 1 -o comm= 2>/dev/null)" = "systemd" ]; then
+    log.ok "systemd is already running as PID 1"
+elif grep -qE '^\s*systemd\s*=\s*true' /etc/wsl.conf 2>/dev/null; then
+    log.ok "systemd=true already set in /etc/wsl.conf (restart WSL to apply)"
+    NEEDS_RESTART=1
+else
+    printf '%s  $ append [boot] systemd=true to /etc/wsl.conf%s\n' "$BWHITE" "$RESET"
+    if printf '\n[boot]\nsystemd=true\n' | sudo tee -a /etc/wsl.conf >/dev/null; then
+        log.ok "systemd enabled in /etc/wsl.conf"
+        NEEDS_RESTART=1
+    else
+        die "Could not write /etc/wsl.conf."
+    fi
+fi
+
+if [ "$(ps -p 1 -o comm= 2>/dev/null)" = "systemd" ]; then
+    run "Enable docker service at boot" sudo systemctl enable docker || note_warn "Could not enable docker service."
+    run "Start docker service now" sudo systemctl start docker || note_warn "Could not start docker service."
+else
+    log.info "Skipping service enable/start until WSL restarts with systemd"
+fi
+
+# ----------------------------------------------------------------------
+# 6. /etc/timezone (bind-mounted read-only by 'make run')
+# ----------------------------------------------------------------------
+log.step "6/9 Checking /etc/timezone"
+
+if [ -f /etc/timezone ]; then
+    log.ok "/etc/timezone exists ($(cat /etc/timezone))"
+else
+    TZ_NAME="$(timedatectl show -p Timezone --value 2>/dev/null || true)"
+    if [ -z "$TZ_NAME" ] && [ -L /etc/localtime ]; then
+        TZ_NAME="$(readlink /etc/localtime | sed 's|.*/zoneinfo/||')"
+    fi
+    TZ_NAME="${TZ_NAME:-Etc/UTC}"
+    printf '%s  $ write %s to /etc/timezone%s\n' "$BWHITE" "$TZ_NAME" "$RESET"
+    if echo "$TZ_NAME" | sudo tee /etc/timezone >/dev/null; then
+        log.ok "Created /etc/timezone ($TZ_NAME)"
+    else
+        note_warn "Could not create /etc/timezone. 'make run' bind mount may fail."
+    fi
+fi
+
+# ----------------------------------------------------------------------
+# 7. GUI and GPU checks (report only, nothing is changed)
+# ----------------------------------------------------------------------
+log.step "7/9 Checking GUI and GPU prerequisites"
+
+if [ -n "${DISPLAY:-}" ]; then
+    log.ok "DISPLAY is set (${DISPLAY})"
+else
+    note_warn "DISPLAY is not set. WSLg needs Windows 11 and a current 'wsl --update'."
+fi
+
+if [ -d /tmp/.X11-unix ]; then
+    log.ok "/tmp/.X11-unix exists"
+else
+    note_warn "/tmp/.X11-unix is missing. GUI apps will not display (check WSLg)."
+fi
+
+if [ -d /dev/dri ]; then
+    log.ok "/dev/dri exists"
+else
+    note_warn "/dev/dri is missing. 'make run' mounts it, so remove or guard that --volume line in the Makefile."
+fi
+
+
+# ----------------------------------------------------------------------
+# 8. SSH key and ssh-agent (guided)
+#    Why it matters:
+#      - 'make build' clones the private ide-extensions repo over SSH
+#      - 'make run' forwards the host ssh-agent socket into the container,
+#        so git over SSH works there without copying private keys in
+#    The agent is started once per WSL session through a block in ~/.bashrc
+#    (fixed socket at ~/.ssh/agent.sock), so every terminal shares it.
+# ----------------------------------------------------------------------
+log.step "8/9 SSH key and ssh-agent"
+
+SSH_KEY="$HOME/.ssh/id_ed25519"
+AGENT_SOCK="$HOME/.ssh/agent.sock"
+BASHRC="$HOME/.bashrc"
+MARK_BEGIN="# >>> wsl-setup ssh-agent >>>"
+MARK_END="# <<< wsl-setup ssh-agent <<<"
+
+ssh_skip_warning() {
+    note_warn "SSH setup skipped. Until it is done:"
+    log.warn "  - 'make build' cannot clone the private ide-extensions repo (git@github.com:wslh-bio/ide-extensions.git)"
+    log.warn "  - 'make run' starts without SSH agent forwarding (SSH_AUTH_SOCK empty)"
+    log.warn "  - git over SSH inside the container will not work"
+    log.warn "Re-run this script, or use ssh-keygen and ssh-add yourself."
+}
+
+if [ ! -t 0 ]; then
+    log.info "Not an interactive terminal, cannot guide SSH setup."
+    ssh_skip_warning
+else
+    log.info "An SSH key and a running ssh-agent are required for this project."
+    read -r -p "Set up your SSH key and ssh-agent now? [Y/n] " ANSWER
+    case "${ANSWER:-Y}" in
+        [Yy]*)
+            # --- a. key ---
+            run "Ensure ~/.ssh exists with mode 700" install -d -m 700 "$HOME/.ssh" || note_warn "Could not prepare ~/.ssh."
+            if ls "$HOME"/.ssh/id_* >/dev/null 2>&1; then
+                log.ok "Existing SSH key found: $(ls "$HOME"/.ssh/id_* | grep -v '\.pub$' | head -n1)"
+                SSH_KEY="$(ls "$HOME"/.ssh/id_* | grep -v '\.pub$' | head -n1)"
+            else
+                log.info "No SSH key found. Creating an ed25519 key."
+                log.info "You will be asked for a passphrase. Use one: it protects the key if the file is copied."
+                read -r -p "Comment for the key (usually your email) [${USER}@$(hostname)]: " KEY_COMMENT
+                KEY_COMMENT="${KEY_COMMENT:-${USER}@$(hostname)}"
+                if ! run "Generate ed25519 key" ssh-keygen -t ed25519 -C "$KEY_COMMENT" -f "$SSH_KEY"; then
+                    note_warn "Key generation failed or was cancelled."
+                    ssh_skip_warning
+                fi
+            fi
+
+            if [ -f "$SSH_KEY" ]; then
+                # --- b. persistent agent block in ~/.bashrc ---
+                if grep -qF "$MARK_BEGIN" "$BASHRC" 2>/dev/null; then
+                    log.ok "ssh-agent block already present in $BASHRC"
+                else
+                    printf '%s  $ append ssh-agent block to %s%s\n' "$BWHITE" "$BASHRC" "$RESET"
+                    if cat >> "$BASHRC" <<BASHRC_EOF
+
+$MARK_BEGIN
+# Reuse one ssh-agent for all terminals. ssh-add exit codes:
+# 0 = keys loaded, 1 = agent running with no keys, 2 = no agent reachable.
+export SSH_AUTH_SOCK="\$HOME/.ssh/agent.sock"
+ssh-add -l >/dev/null 2>&1
+if [ \$? -eq 2 ]; then
+    rm -f "\$SSH_AUTH_SOCK"
+    eval "\$(ssh-agent -a "\$SSH_AUTH_SOCK" -s)" >/dev/null
+fi
+$MARK_END
+BASHRC_EOF
+                    then
+                        log.ok "Added ssh-agent block to $BASHRC (active in new terminals)"
+                    else
+                        note_warn "Could not write to $BASHRC."
+                    fi
+                fi
+
+                # --- c. start agent now and load the key ---
+                export SSH_AUTH_SOCK="$AGENT_SOCK"
+                ssh-add -l >/dev/null 2>&1
+                if [ $? -eq 2 ]; then
+                    rm -f "$SSH_AUTH_SOCK"
+                    eval "$(ssh-agent -a "$SSH_AUTH_SOCK" -s)" >/dev/null
+                fi
+                if ssh-add -l 2>/dev/null | grep -q .; then
+                    if ssh-add -l 2>&1 | grep -q "no identities"; then
+                        run "Load key into ssh-agent (enter your passphrase)" ssh-add "$SSH_KEY" || note_warn "Could not load the key into ssh-agent."
+                    else
+                        log.ok "ssh-agent already has keys loaded"
+                    fi
+                fi
+
+                # --- d. register the public key with GitHub ---
+                printf '\n%sYour PUBLIC key (safe to share):%s\n' "$BWHITE" "$RESET"
+                cat "${SSH_KEY}.pub"
+                printf '\n%sAdd it to GitHub:%s https://github.com/settings/ssh/new\n' "$BWHITE" "$RESET"
+                log.info "If your organization uses SSO, authorize the key for the org after adding it (Configure SSO)."
+                read -r -p "Press Enter once the key is added to GitHub (or type 's' to skip the test): " SKIP_TEST
+
+                # --- e. test GitHub and the private repo ---
+                if [ "${SKIP_TEST:-}" != "s" ]; then
+                    GH_OUT="$(ssh -T git@github.com 2>&1 || true)"
+                    if echo "$GH_OUT" | grep -q "successfully authenticated"; then
+                        log.ok "GitHub SSH authentication works"
+                    else
+                        note_warn "GitHub SSH test did not succeed: $GH_OUT"
+                    fi
+                    if git ls-remote git@github.com:wslh-bio/ide-extensions.git >/dev/null 2>&1; then
+                        log.ok "Access to the private ide-extensions repo confirmed"
+                    else
+                        note_warn "Cannot read wslh-bio/ide-extensions. Check org membership, SSO authorization of the key, and 'make build' will fail until fixed."
+                    fi
+                fi
+                SSH_CONFIGURED=1
+            fi
+            ;;
+        *) ssh_skip_warning ;;
+    esac
+fi
+
+# ----------------------------------------------------------------------
+# 9. Offer to clone the repo (HTTPS, so no SSH key is needed for this step)
+# ----------------------------------------------------------------------
+log.step "9/9 Cloning the x11-docker repository"
+
+REPO_URL="https://github.com/z-tb/x11-docker"
+CLONE_DIR=""
+
+if [ ! -t 0 ]; then
+    log.info "Not an interactive terminal, skipping clone prompt. To clone later: git clone $REPO_URL"
+else
+    read -r -p "Clone $REPO_URL now? [Y/n] " ANSWER
+    case "${ANSWER:-Y}" in
+        [Yy]*)
+            read -r -p "Destination directory [${HOME}]: " DEST
+            DEST="${DEST:-$HOME}"
+            DEST="${DEST/#\~/$HOME}"   # expand a leading ~
+            case "$DEST" in
+                /mnt/*) note_warn "Destination is on the Windows drive. A Linux path such as \$HOME performs much better." ;;
+            esac
+            CLONE_DIR="$DEST/x11-docker"
+            if [ -d "$CLONE_DIR/.git" ]; then
+                log.ok "Already cloned at $CLONE_DIR"
+            elif ! run "Create $DEST" mkdir -p "$DEST"; then
+                note_warn "Could not create $DEST, skipping clone."
+                CLONE_DIR=""
+            elif ! run "Clone repository into $CLONE_DIR" git clone "$REPO_URL" "$CLONE_DIR"; then
+                note_warn "Clone failed. Try manually: git clone $REPO_URL $CLONE_DIR"
+                CLONE_DIR=""
+            fi
+            ;;
+        *) log.info "Skipping clone" ;;
+    esac
+fi
+
+# ----------------------------------------------------------------------
+# Summary
+# ----------------------------------------------------------------------
+printf '\n%s======================= SUMMARY =======================%s\n' "$CYAN" "$RESET"
+if [ "$NEEDS_RESTART" -eq 1 ]; then
+    log.warn "Restart WSL to apply group and systemd changes. In PowerShell run:  wsl --shutdown"
+    log.info "Then reopen the distro and run this script again to finish the Docker service steps."
+fi
+if [ "$WARNINGS" -gt 0 ]; then
+    log.warn "$WARNINGS item(s) above need attention."
+fi
+if [ "$NEEDS_RESTART" -eq 0 ] && [ "$WARNINGS" -eq 0 ]; then
+    log.ok "Setup complete."
+fi
+if [ "${SSH_CONFIGURED:-0}" -eq 1 ]; then
+    log.info "Open a new terminal (or run: source ~/.bashrc) so SSH_AUTH_SOCK is set before 'make run'."
+fi
+if [ -n "$CLONE_DIR" ]; then
+    log.info "Next: cd $CLONE_DIR && make build && make run"
+else
+    log.info "Next: cd to the repo and run: make build && make run"
+fi
