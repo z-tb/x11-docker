@@ -118,6 +118,7 @@ fi
 # -----------------------------
 info "Creating user group $USER_GROUP_NAME"
 if ! getent group "$USER_GROUP_NAME" >/dev/null; then
+    info "Creating your supplementary groups in the container..."
     if sudo groupadd -g "$USER_GROUP_GID" "$USER_GROUP_NAME"; then
         success "[GROUP] Created group \e[1;34m$USER_GROUP_NAME\e[0m (GID $USER_GROUP_GID)"
     else

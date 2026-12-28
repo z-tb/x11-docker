@@ -76,6 +76,15 @@ WITH_SPACECTL    ?= 0
 WITH_GHCLI       ?= 0
 WITH_DOCKER      ?= 1
 WITH_GOLANG      ?= 0
+ 
+# ----------------------------------------------------------------------
+# colors for shell messagees
+# ----------------------------------------------------------------------
+YELLOW := \033[0;33m
+RED    := \033[0;31m
+CYAN   := \033[0;36m
+BWHITE := \033[1;37m
+RESET  := \033[0;0m
 
 # ----------------------------------------------------------------------
 # supplemental groups for runtime user add to the container user groups
@@ -102,6 +111,8 @@ DOCKER_USER ?= $(USER_NAME)
 # DOCKER_NETWORK_ARGS="--allow 192.168.1.53/32" to permit an internal DNS server.
 host-setup-docker-network:
 	@if [ -n "$(strip $(DOCKER_NETWORK))" ]; then \
+		printf '$(YELLOW)Running ./usr/local/bin/host-setup-docker-network.py with root access on Docker host.\nIf you prefer to set up $(BWHITE)$(DOCKER_NETWORK)$(YELLOW) manually, leave DOCKER_NETWORK empty and this step will be skipped.$(RESET)\n'; \
+		printf '$(CYAN)Setting up kiro docker network $(BWHITE)%s$(RESET)\n' "$(DOCKER_NETWORK)"; \
 		sudo python3 ./usr/local/bin/host-setup-docker-network.py "$(DOCKER_NETWORK)" $(DOCKER_NETWORK_ARGS); \
 	fi
 
