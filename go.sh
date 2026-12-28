@@ -38,7 +38,6 @@ docker run -it --rm --shm-size=1g \
   --volume "./jtid/.config/Kiro:${USER_HOME}/.config/Kiro:rw" \
   --volume /tmp/.X11-unix:/tmp/.X11-unix:rw \
   --volume "${HOST_PATH}:/home/src:rw" \
-  --gpus all \
   --volume /dev/dri:/dev/dri \
   "$IMAGE_NAME"
 

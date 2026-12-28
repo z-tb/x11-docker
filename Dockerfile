@@ -1,8 +1,8 @@
 # ----------------------------------------------------------------------
 # Base Image
 #
-# This creates a Docker image based on Ubuntu 24.04 with NVIDIA CUDA
-# runtime support and optional installations of Kiro, AWS CLI, OpenTofu,
+# This creates a Docker image based on Ubuntu 24.04 with optional
+# installations of Kiro, AWS CLI, OpenTofu,
 # VSCode, and Cursor. It also includes X11 support for GUI applications.
 # This is achieved by mounting the X11 socket from the host into the container
 # at runtime, along with runtime user provisioning via an entrypoint script.

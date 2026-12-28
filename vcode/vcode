@@ -174,7 +174,6 @@ docker run --rm --detach --tty --shm-size=1g \
   --volume "${VCODE_HOME}/.ssh:${USER_HOME}/.ssh:rw" \
   --volume /tmp/.X11-unix:/tmp/.X11-unix:rw \
   --volume "${MOUNT_SOURCE}:${CONTAINER_MOUNT}:rw" \
-  --gpus all \
   --volume /dev/dri:/dev/dri \
   "$IMAGE_NAME"
 

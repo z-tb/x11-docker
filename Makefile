@@ -232,7 +232,6 @@ run: info host-setup-docker-network
 		--volume "$(HOST_PATH):$(CONT_APP_MNT):rw" \
 		--volume /etc/localtime:/etc/localtime:ro \
 		--volume /etc/timezone:/etc/timezone:ro \
-		--gpus all \
 		--volume /dev/dri:/dev/dri \
 		"$(IMAGE_NAME)"
 

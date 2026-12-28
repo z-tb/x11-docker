@@ -4,7 +4,6 @@ This project provides a Dockerized development environment capable of running X1
 
 The environment supports:
 * Host or virtual X11 forwarding
-* GPU passthrough (if available, Kiro branch only)
 * Volume mounting for persistence
 * Optional IDE/LLM tooling (Kiro, Claude, Cursor, VS Code, etc)
 
@@ -48,7 +47,6 @@ Lastly, there are many ways to butcher docker security in the interest of increa
 * Passwordless sudo for the non-root user (adjustable if you prefer).
 * Optional installation of various add-ons eg: Amazon Kiro IDE (`WITH_KIRO=1`).
 * Forward X11 display to host
-* GPU passthrough support via Docker `--gpus all`.
 * Volume mounts for `/apps`, home directories, and other persistent configuration.
 
 **Home directory mounts and symlinks (persistence):**
@@ -67,7 +65,6 @@ Lastly, there are many ways to butcher docker security in the interest of increa
 ## Prerequisites
 
 * Docker installed on the host
-* Optional NVIDIA GPU with `nvidia-container-toolkit` installed for GPU passthrough
 
 ---
 
@@ -124,7 +121,6 @@ make clean
 * Symlinks inside the container point to `/mnt/$USER_HOME/*` targets; the security and persistence semantics follow how you mount those host paths (read‑only vs read‑write). Double‑check your `docker run` flags if you need stricter controls.
 * If you do not want `sudo` in the container, remove it from the Dockerfile or adjust the created sudoers file — but remember many troubleshooting tasks become easier with it available.
 * Running a full desktop environment in Docker is unconventional — treat this as a reproducible development/testing environment rather than a hardened production appliance.
-* GPU passthrough requires proper host-side configuration (nvidia drivers, `nvidia-container-toolkit`, etc.).
 
 ---
 
