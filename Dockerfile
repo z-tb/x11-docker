@@ -219,8 +219,8 @@ RUN if [ "${WITH_VSCODE}" = "1" ]; then \
     fi
     
 # ----------------------------------------------------------------------
-# Managed extension policies for Kiro and VS Code (from private ide-extensions repo).
-# These get cloned from the Makefile since it's a private repo (git+ssh)
+# Managed extension policies for Kiro and VS Code (from the ide-extensions repo).
+# These get cloned from the Makefile (public repo, HTTPS) before the build.
 # Installed root-owned and read-only so the container user cannot edit them.
 # The build fails if either file is not valid JSON.
 # ----------------------------------------------------------------------

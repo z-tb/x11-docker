@@ -21,11 +21,12 @@
 #   7. Creates /etc/timezone if missing (the Makefile bind-mounts it). The time
 #      zone itself comes from Windows, so it is not asked for here
 #   8. Checks GUI (WSLg) and GPU (/dev/dri) prerequisites
-#   9. Guides you through SSH key + ssh-agent setup (needed for the private
-#      ide-extensions repo and for agent forwarding into the container)
+#   9. Offers to create an SSH key and set up ssh-agent (optional; used for git
+#      over SSH and for agent forwarding into the container)
 #   10. Offers to clone the x11-docker repo (asks for a destination directory)
-#   11. Asks whether to use the private ide-extensions policies. If not, it
-#       creates empty stand-in policy files so the image builds without them
+#   11. Asks whether to use the ide-extensions policies (public repo, cloned
+#       over HTTPS by 'make build'). If not, it creates empty stand-in policy
+#       files so the image builds without them
 # ----------------------------------------------------------------------
 set -uo pipefail
 
@@ -368,16 +369,16 @@ fi
 
 # ----------------------------------------------------------------------
 # 9. SSH key and ssh-agent (guided)
-#    Why it matters:
-#      - 'make build' clones the private ide-extensions repo over SSH
+#    Optional, but recommended. Why it is offered:
 #      - 'make run' forwards the host ssh-agent socket into the container,
 #        so git over SSH works there without copying private keys in
+#      - you need an SSH key for your own private repos and for pushing over SSH
+#    (The ide-extensions repo is public and cloned over HTTPS, so it needs no key.)
 #    The agent is started once per WSL session through a block in ~/.bashrc
 #    (fixed socket at ~/.ssh/agent.sock), so every terminal shares it.
 # ----------------------------------------------------------------------
 log.step "9/11 SSH key and ssh-agent"
 
-IDE_ACCESS=0
 SSH_KEY="$HOME/.ssh/id_ed25519"
 AGENT_SOCK="$HOME/.ssh/agent.sock"
 BASHRC="$HOME/.bashrc"
@@ -386,10 +387,8 @@ MARK_END="# <<< wsl-setup ssh-agent <<<"
 
 ssh_skip_warning() {
     note_warn "SSH setup skipped. Until it is done:"
-    log.warn "  - 'make build' cannot clone the private ide-extensions repo (git@github.com:wslh-bio/ide-extensions.git)"
-    log.warn "    (step 11 lets you build without it)"
     log.warn "  - 'make run' starts without SSH agent forwarding (SSH_AUTH_SOCK empty)"
-    log.warn "  - git over SSH inside the container will not work"
+    log.warn "  - git over SSH inside the container will not work (HTTPS clones still work)"
     log.warn "Re-run this script, or use ssh-keygen and ssh-add yourself."
 }
 
@@ -397,7 +396,7 @@ if [ ! -t 0 ]; then
     log.info "Not an interactive terminal, cannot guide SSH setup."
     ssh_skip_warning
 else
-    log.info "An SSH key and a running ssh-agent are required for this project."
+    log.info "An SSH key and ssh-agent are optional. They give you git over SSH, and the agent is forwarded into the container by 'make run'."
     # Look for an existing private key first (files named id_*, ignoring .pub)
     EXISTING_KEY="$(ls "$HOME"/.ssh/id_* 2>/dev/null | grep -v '\.pub$' | head -n1)"
     if [ -n "$EXISTING_KEY" ]; then
@@ -472,19 +471,13 @@ BASHRC_EOF
                 log.info "If your organization uses SSO, authorize the key for the org after adding it (Configure SSO)."
                 read -r -p "Press Enter once the key is added to GitHub (or type 's' to skip the test): " SKIP_TEST
 
-                # --- e. test GitHub and the private repo ---
+                # --- e. test GitHub ---
                 if [ "${SKIP_TEST:-}" != "s" ]; then
                     GH_OUT="$(ssh -T git@github.com 2>&1 || true)"
                     if echo "$GH_OUT" | grep -q "successfully authenticated"; then
                         log.ok "GitHub SSH authentication works"
                     else
                         note_warn "GitHub SSH test did not succeed: $GH_OUT"
-                    fi
-                    if git ls-remote git@github.com:wslh-bio/ide-extensions.git >/dev/null 2>&1; then
-                        log.ok "Access to the private ide-extensions repo confirmed"
-                        IDE_ACCESS=1
-                    else
-                        note_warn "Cannot read wslh-bio/ide-extensions. Check org membership, SSO authorization of the key, and 'make build' will fail until fixed."
                     fi
                 fi
                 SSH_CONFIGURED=1
@@ -530,13 +523,14 @@ else
 fi
 
 # ----------------------------------------------------------------------
-# 11. Private ide-extensions policies (optional)
+# 11. ide-extensions policies (optional)
 #     The Dockerfile copies ide-extensions/kiro/policy.json and
 #     ide-extensions/vscode/policy.json into the image (/etc/kiro, /etc/vscode)
 #     and checks that they are valid JSON. Normally 'make build' clones them
-#     from the private repo over SSH. Without access, empty stand-ins let the
-#     image build, and 'make -o ide-extensions-update build' skips the clone.
-#     Empty policies mean NO extension restrictions are applied in the container.
+#     from the public repo over HTTPS. To build without the policies, empty
+#     stand-ins let the image build, and 'make -o ide-extensions-update build'
+#     skips the clone. Empty policies mean NO extension restrictions are applied
+#     in the container.
 # ----------------------------------------------------------------------
 log.step "11/11 IDE extension policies (ide-extensions)"
 
@@ -547,22 +541,17 @@ if [ -z "$REPO_DIR" ] && [ -f "$SCRIPT_DIR/../Makefile" ]; then
 fi
 
 if [ ! -t 0 ]; then
-    log.info "Not an interactive terminal, skipping. Without access to the private repo, run these in the repo root:"
+    log.info "Not an interactive terminal: 'make build' will fetch the ide-extensions policies. To build without them, run these in the repo root:"
     log.info "  mkdir -p ide-extensions/kiro ide-extensions/vscode && echo '{}' | tee ide-extensions/kiro/policy.json > ide-extensions/vscode/policy.json"
     log.info "  make -o ide-extensions-update build"
 elif [ -z "$REPO_DIR" ]; then
     log.info "No x11-docker checkout found, so there is nothing to set up here. Run this script again after cloning."
 else
-    if [ "$IDE_ACCESS" -eq 1 ]; then DEFAULT_ANSWER="Y"; PROMPT_HINT="[Y/n]"; else DEFAULT_ANSWER="N"; PROMPT_HINT="[y/N]"; fi
-    log.info "The image installs managed Kiro/VS Code extension policies from the private wslh-bio/ide-extensions repo."
-    read -r -p "Use the ide-extensions policies? (needs SSH access to the private repo) ${PROMPT_HINT} " ANSWER
-    case "${ANSWER:-$DEFAULT_ANSWER}" in
+    log.info "The image installs managed Kiro/VS Code extension policies from the public wslh-bio/ide-extensions repo (cloned over HTTPS)."
+    read -r -p "Use the ide-extensions policies? [Y/n] " ANSWER
+    case "${ANSWER:-Y}" in
         [Yy]*)
-            if [ "$IDE_ACCESS" -eq 1 ]; then
-                log.ok "'make build' will fetch the policies from the private repo"
-            else
-                note_warn "Access to the private repo was not confirmed. 'make build' fails until your SSH key can read wslh-bio/ide-extensions."
-            fi
+            log.ok "'make build' will fetch the policies from the ide-extensions repo"
             ;;
         *)
             log.info "Creating empty stand-in policy files in $REPO_DIR/ide-extensions (this directory is gitignored)"
@@ -578,7 +567,7 @@ else
                     fi
                 done
                 BUILD_CMD="make -o ide-extensions-update build"
-                note_warn "No extension restrictions will be applied in the container (empty policies). Get access to the private repo if your organization requires them."
+                note_warn "No extension restrictions will be applied in the container (empty policies). If your organization requires them, delete the ide-extensions directory and run 'make build' to fetch the real ones."
             else
                 note_warn "Could not create the policy directories."
             fi

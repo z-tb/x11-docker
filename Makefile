@@ -118,16 +118,21 @@ host-setup-docker-network:
 	fi
 
 # ----------------------------------------------------------------------
-# Update the private ide-extensions repo (Kiro/VS Code extension policies)
+# Update the ide-extensions repo (Kiro/VS Code extension policies)
 # that the Dockerfile copies into /etc/kiro and /etc/vscode.
+# The repo is public and is cloned over HTTPS, so no SSH key is needed.
 # Override the location with IDE_EXT_DIR, or the clone URL with IDE_EXT_REPO.
 # ----------------------------------------------------------------------
 IDE_EXT_DIR  ?= ide-extensions
-IDE_EXT_REPO ?= git@github.com:wslh-bio/ide-extensions.git
+IDE_EXT_REPO ?= https://github.com/wslh-bio/ide-extensions.git
 .PHONY: ide-extensions-update
 ide-extensions-update:
 	@if [ -d "$(IDE_EXT_DIR)/.git" ]; then \
 		printf '$(CYAN)Updating $(IDE_EXT_DIR)$(RESET)\n'; \
+		if [ "$$(git -C "$(IDE_EXT_DIR)" remote get-url origin)" != "$(IDE_EXT_REPO)" ]; then \
+			printf '$(YELLOW)Pointing origin at $(IDE_EXT_REPO) (an older clone may use SSH)$(RESET)\n'; \
+			git -C "$(IDE_EXT_DIR)" remote set-url origin "$(IDE_EXT_REPO)"; \
+		fi; \
 		git -C "$(IDE_EXT_DIR)" pull --ff-only || { echo "ERROR: could not update $(IDE_EXT_DIR)"; exit 1; }; \
 	else \
 		printf '$(CYAN)Cloning $(IDE_EXT_REPO) into $(IDE_EXT_DIR)$(RESET)\n'; \
