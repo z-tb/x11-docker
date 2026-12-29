@@ -213,6 +213,12 @@ connect:
 
 # ----------------------------------------------------------------------
 # Run the container and start the interactive session for Kiro
+#
+# NOTE: ~/.aws/sso/cache is mounted as a tmpfs (memory only) so the Kiro/AWS
+# SSO tokens, which are stored as plain JSON, never reach the bind-mounted
+# home on disk. They are lost when the container stops, so you must sign in
+# again on each start. This limits exposure at rest, but anything running in
+# the container (including AI agents) can still read them while it is up.
 # ----------------------------------------------------------------------
 run: info host-setup-docker-network
 	@# Check if the base directory exists and print the requested colored messages
@@ -249,6 +255,7 @@ run: info host-setup-docker-network
 		--volume /etc/localtime:/etc/localtime:ro \
 		--volume /etc/timezone:/etc/timezone:ro \
 		--volume /dev/dri:/dev/dri:rw \
+		--tmpfs "/home/$(CON_USER)/.aws/sso/cache:rw,noexec,nosuid,nodev,size=8m,mode=0700,uid=$(USER_UID),gid=$(USER_GROUP_GID)" \
 		"$(IMAGE_NAME)"
 
 
@@ -259,6 +266,9 @@ run: info host-setup-docker-network
 #
 # NOTE: Not intended as a long-term session. This exposes a considerable
 # amount of host-based root access to the container
+#
+# NOTE: ~/.aws/sso/cache is mounted as a tmpfs (memory only) so the Kiro/AWS
+# SSO tokens never reach the bind-mounted home on disk. See the run target.
 # ----------------------------------------------------------------------
 rundock: info host-setup-docker-network
 	@# Check if the base directory exists and print the requested colored messages
@@ -297,6 +307,7 @@ rundock: info host-setup-docker-network
 		--volume /etc/timezone:/etc/timezone:ro \
 		--volume /dev/dri:/dev/dri:rw \
 		--volume /var/run/docker.sock:/var/run/docker.sock \
+		--tmpfs "/home/$(CON_USER)/.aws/sso/cache:rw,noexec,nosuid,nodev,size=8m,mode=0700,uid=$(USER_UID),gid=$(USER_GROUP_GID)" \
 		"$(IMAGE_NAME)"
 
 # ----------------------------------------------------------------------
