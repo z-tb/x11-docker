@@ -11,13 +11,15 @@
 #
 # What it does:
 #   1. Checks the environment (not root, Ubuntu, WSL2, repo not on /mnt/c)
+#      and fixes a wrong system clock before apt is used
 #   2. Installs the packages the Makefile and network script need
 #   3. Installs Docker Engine from Docker's official apt repo
 #   4. Adds you to the docker group
 #   5. Enables systemd in /etc/wsl.conf (so dockerd runs as a service)
 #   6. Sets the Docker address pool (default 192.168.250.0/24) used for all
 #      docker networks, carved into /28s ('kironet' takes one of them)
-#   7. Creates /etc/timezone if missing (the Makefile bind-mounts it)
+#   7. Creates /etc/timezone if missing (the Makefile bind-mounts it). The time
+#      zone itself comes from Windows, so it is not asked for here
 #   8. Checks GUI (WSLg) and GPU (/dev/dri) prerequisites
 #   9. Guides you through SSH key + ssh-agent setup (needed for the private
 #      ide-extensions repo and for agent forwarding into the container)
@@ -64,6 +66,15 @@ run() {
 # Stop the script on a fatal error, after logging it
 die() { log.error "$1"; exit 1; }
 
+# Printed when 'apt-get update' fails. A wrong clock is the usual cause on WSL,
+# and WSL copies its clock from Windows, so the fix is on the Windows side.
+apt_clock_hint() {
+    log.warn "If the errors above mention 'Release file ... is not valid yet' or a bad signature, the system clock is wrong."
+    log.warn "WSL copies the Windows clock. In Windows open Settings > Time & language > Date & time, select your time zone,"
+    log.warn "turn on 'Set time automatically', and click 'Sync now'. Then run 'wsl --shutdown' in PowerShell,"
+    log.warn "reopen the distro and run this script again."
+}
+
 # ----------------------------------------------------------------------
 # 1. Environment checks
 # ----------------------------------------------------------------------
@@ -100,6 +111,55 @@ log.info "This script asks for sudo (administrator rights inside this Linux envi
 log.info "The script itself runs as your normal user. This will also ask to create your SSH key, configure ~/.bashrc, and clone the Kiro container repo."
 run "sudo access works" sudo -v || die "sudo is required."
 
+# Check the clock before anything calls apt. WSL2 loses time after the host
+# sleeps or a VM is paused, and a clock that is behind makes apt reject the
+# package repositories ("Release file ... is not valid yet").
+# The reference is the HTTP Date header of the Ubuntu archive (plain HTTP, so a
+# wrong clock cannot break TLS certificate checks during this test).
+get_reference_epoch() {
+    local hdr
+    hdr="$(curl -fsSI --max-time 8 http://archive.ubuntu.com 2>/dev/null | tr -d '\r' | sed -n 's/^[Dd]ate: //p' | head -n1)"
+    [ -n "$hdr" ] && date -d "$hdr" +%s 2>/dev/null
+}
+
+# Sets REF_EPOCH and SKEW (seconds the local clock is behind; negative = ahead).
+# Returns 1 if no reference time could be read.
+clock_skew() {
+    REF_EPOCH="$(get_reference_epoch)" || return 1
+    [ -n "$REF_EPOCH" ] || return 1
+    SKEW=$(( REF_EPOCH - $(date +%s) ))
+}
+
+log.info "Checking the system clock (a wrong clock makes apt reject the package repositories)"
+if ! clock_skew; then
+    note_warn "Could not read a reference time (no network, or curl is missing). If apt later says 'Release file ... is not valid yet', fix the clock and run this script again."
+elif [ "${SKEW#-}" -le 30 ]; then
+    log.ok "System clock is accurate (off by ${SKEW}s)"
+else
+    log.warn "System clock is off by ${SKEW}s (positive means behind)."
+    if sudo hwclock -s 2>/dev/null; then
+        log.info "Synced from the hardware clock"
+    else
+        log.info "hwclock is not available in this distro"
+    fi
+    if clock_skew && [ "${SKEW#-}" -le 30 ]; then
+        log.ok "System clock is now accurate"
+    else
+        log.info "Setting the clock from the Ubuntu archive's reported time"
+        if ! clock_skew; then
+            note_warn "Lost the reference time. Fix the clock by hand, then run this script again."
+        else
+            run "Set the system clock" sudo date -u -s "@${REF_EPOCH}" || note_warn "Could not set the clock."
+            if clock_skew && [ "${SKEW#-}" -le 30 ]; then
+                log.ok "System clock is now accurate"
+            else
+                note_warn "Clock is still wrong. WSL takes its time from Windows: check the Windows (or VM) clock, then run 'wsl --shutdown' in PowerShell and try again."
+            fi
+        fi
+    fi
+    log.info "WSL can drift again after the host sleeps. If it does, rerun this script or run: sudo hwclock -s"
+fi
+
 # ----------------------------------------------------------------------
 # 2. Base packages
 #    make, python3, git, openssh-client : used by the Makefile
@@ -108,7 +168,7 @@ run "sudo access works" sudo -v || die "sudo is required."
 # ----------------------------------------------------------------------
 log.step "2/11 Installing base packages"
 
-run "Update apt package index" sudo apt-get update || die "apt-get update failed."
+run "Update apt package index" sudo apt-get update || { apt_clock_hint; die "apt-get update failed."; }
 run "Install base packages" sudo apt-get install -y \
     make python3 git openssh-client iptables sudo \
     ca-certificates curl gnupg || die "Base package install failed."
@@ -136,7 +196,7 @@ else
         die "Could not write /etc/apt/sources.list.d/docker.list."
     fi
 
-    run "Refresh apt package index" sudo apt-get update || die "apt-get update failed."
+    run "Refresh apt package index" sudo apt-get update || { apt_clock_hint; die "apt-get update failed."; }
     run "Install Docker packages" sudo apt-get install -y \
         docker-ce docker-ce-cli containerd.io \
         docker-buildx-plugin docker-compose-plugin || die "Docker install failed."
@@ -260,9 +320,11 @@ fi
 
 # ----------------------------------------------------------------------
 # 7. /etc/timezone (bind-mounted read-only by 'make run')
+#    WSL takes its time zone from Windows each time it boots, so this script
+#    does not ask for one. It only makes sure /etc/timezone exists, because the
+#    Makefile mounts it. If the zone is wrong, change it in Windows.
 # ----------------------------------------------------------------------
 log.step "7/11 Checking /etc/timezone"
-
 if [ -f /etc/timezone ]; then
     log.ok "/etc/timezone exists ($(cat /etc/timezone))"
 else
@@ -278,7 +340,7 @@ else
         note_warn "Could not create /etc/timezone. 'make run' bind mount may fail."
     fi
 fi
-
+log.info "WSL follows the Windows time zone. If the time is wrong, set it in Windows (Settings > Time & language > Date & time), then run 'wsl --shutdown' in PowerShell and reopen the distro."
 # ----------------------------------------------------------------------
 # 8. GUI and GPU checks (report only, nothing is changed)
 # ----------------------------------------------------------------------
