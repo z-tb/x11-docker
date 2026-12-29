@@ -158,7 +158,7 @@ RUN if [ "${WITH_KIRO}" = "1" ]; then \
       curl -fsSL --retry 5 --retry-delay 3 --retry-max-time 60 -o /tmp/kiro.deb "${URL_KIRO}" && \
       dpkg -i /tmp/kiro.deb || (apt-get install -f -y && dpkg -i /tmp/kiro.deb) && \
       which kiro || { echo "❌ Kiro binary not found after install - build failed"; exit 1; } && \
-      su -s /bin/sh -c "kiro --version" nobody || { echo "❌ Kiro failed to run - build failed"; exit 1; } && \
+      su -s /bin/sh -c "DONT_PROMPT_WSL_INSTALL=1 kiro --version" nobody || { echo "❌ Kiro failed to run - build failed"; exit 1; } && \
       rm /tmp/kiro.deb && \
       rm -rf /var/lib/apt/lists/* && \
       printf "\033[0;32mKiro installed OK\033[0m\n" && \

@@ -108,6 +108,9 @@ alias glog='git log --pretty --oneline'
 #------------------------------------------------------------------
 # apps
 #------------------------------------------------------------------
+# The kiro and code launchers ask "install it in Windows instead?" when
+# /proc/version says WSL. A container on WSL2 shares that kernel, so skip it.
+export DONT_PROMPT_WSL_INSTALL=1
 # kiro can only run this way in the container
 alias ks="/bin/kiro --no-sandbox"
 alias kiro="/bin/kiro --no-sandbox"
