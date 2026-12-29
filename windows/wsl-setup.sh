@@ -23,7 +23,8 @@
 #   8. Checks GUI (WSLg) and GPU (/dev/dri) prerequisites
 #   9. Offers to create an SSH key and set up ssh-agent (optional; used for git
 #      over SSH and for agent forwarding into the container)
-#   10. Offers to clone the x11-docker repo (asks for a destination directory)
+#   10. Offers to clone the x11-docker repo (asks for a destination directory),
+#       unless the script is already running from a checkout
 #   11. Asks whether to use the ide-extensions policies (public repo, cloned
 #       over HTTPS by 'make build'). If not, it creates empty stand-in policy
 #       files so the image builds without them
@@ -402,7 +403,7 @@ else
     if [ -n "$EXISTING_KEY" ]; then
         log.info "An SSH key already exists ($EXISTING_KEY). Remove it if you wish to generate a new one."
         SSH_KEY="$EXISTING_KEY"
-        read -r -p "Set up ssh-agent with this key now? [Y/n] " ANSWER
+        ANSWER="Y"   # nothing to ask: just make sure the agent is set up with this key
     else
         read -r -p "Set up your SSH key and ssh-agent now? [Y/n] " ANSWER
     fi
@@ -464,13 +465,15 @@ BASHRC_EOF
                     fi
                 fi
 
-                # --- d. register the public key with GitHub ---
-                printf '\n%sYour PUBLIC key (safe to share):%s\n' "$BWHITE" "$RESET"
-                cat "${SSH_KEY}.pub"
-                printf '\n%sAdd it to GitHub:%s https://github.com/settings/ssh/new\n' "$BWHITE" "$RESET"
-                log.info "If your organization uses SSO, authorize the key for the org after adding it (Configure SSO)."
-                read -r -p "Press Enter once the key is added to GitHub (or type 's' to skip the test): " SKIP_TEST
-
+                # --- d. register a newly created public key with GitHub ---
+                #     (an existing key is assumed to be registered already; step e tests it)
+                if [ -z "$EXISTING_KEY" ]; then
+                    printf '\n%sYour PUBLIC key (safe to share):%s\n' "$BWHITE" "$RESET"
+                    cat "${SSH_KEY}.pub"
+                    printf '\n%sAdd it to GitHub:%s https://github.com/settings/ssh/new\n' "$BWHITE" "$RESET"
+                    log.info "If your organization uses SSO, authorize the key for the org after adding it (Configure SSO)."
+                    read -r -p "Press Enter once the key is added to GitHub (or type 's' to skip the test): " SKIP_TEST
+                fi
                 # --- e. test GitHub ---
                 if [ "${SKIP_TEST:-}" != "s" ]; then
                     GH_OUT="$(ssh -T git@github.com 2>&1 || true)"
@@ -488,14 +491,24 @@ BASHRC_EOF
 fi
 
 # ----------------------------------------------------------------------
-# 10. Offer to clone the repo (HTTPS, so no SSH key is needed for this step)
+# 10. Offer to clone the repo, unless this script is already running from a
+#     checkout (HTTPS, so no SSH key is needed for this step)
 # ----------------------------------------------------------------------
 log.step "10/11 Cloning the x11-docker repository"
 
 REPO_URL="https://github.com/z-tb/x11-docker"
 CLONE_DIR=""
 
-if [ ! -t 0 ]; then
+# If this script lives in a checkout of the repo (windows/ inside it), there is nothing to clone.
+SELF_REPO=""
+if [ -f "$SCRIPT_DIR/../Makefile" ] && git -C "$SCRIPT_DIR/.." rev-parse --git-dir >/dev/null 2>&1; then
+    SELF_REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
+fi
+
+if [ -n "$SELF_REPO" ]; then
+    log.ok "Already running from a checkout of the repository ($SELF_REPO), nothing to clone"
+    CLONE_DIR="$SELF_REPO"
+elif [ ! -t 0 ]; then
     log.info "Not an interactive terminal, skipping clone prompt. To clone later: git clone $REPO_URL"
 else
     read -r -p "Clone $REPO_URL now? [Y/n] " ANSWER
