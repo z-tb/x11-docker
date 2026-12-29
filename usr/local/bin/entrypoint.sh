@@ -114,6 +114,19 @@ if [ -z "$USER_UID" ] || \
 fi
 
 # -----------------------------
+# Remove the stock ubuntu account if it holds the target UID.
+# userdel also removes its primary group, which frees the GID in the usual 1000:1000 case.
+# -----------------------------
+if [ "$(getent passwd "$USER_UID" | cut -d: -f1)" = "ubuntu" ] && [ "$USER_NAME" != "ubuntu" ]; then
+    info "UID $USER_UID is used by 'ubuntu' in this image. Deleting it"
+    if userdel ubuntu; then
+        success "[UID] Deleted \e[1;34mubuntu\e[0m"
+    else
+        warn "[UID] Could not delete \e[1;31mubuntu\e[0m, user creation will probably fail"
+    fi
+fi
+
+# -----------------------------
 # Create user primary group. probably shouldn't exist yet
 # -----------------------------
 info "Creating user group $USER_GROUP_NAME"
