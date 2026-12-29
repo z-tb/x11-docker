@@ -293,11 +293,12 @@ kiro-steering:
 # ----------------------------------------------------------------------
 # Run the container and start the interactive session for Kiro
 #
-# NOTE: ~/.aws/sso/cache is mounted as a tmpfs (memory only) so the Kiro/AWS
-# SSO tokens, which are stored as plain JSON, never reach the bind-mounted
+# NOTE: some locations are mounted as a tmpfs (memory only) 
+# so any secrets/tokens stored as plain JSON, never reach the bind-mounted
 # home on disk. They are lost when the container stops, so you must sign in
 # again on each start. This limits exposure at rest, but anything running in
 # the container (including AI agents) can still read them while it is up.
+# TODO: maybe start dbus and use gnome keyring?
 # ----------------------------------------------------------------------
 run: info host-setup-docker-network
 	@# Optional: offer to install the Kiro steering files (not a prerequisite, declining is fine)
@@ -337,6 +338,8 @@ run: info host-setup-docker-network
 		--volume /etc/timezone:/etc/timezone:ro \
 		--volume /dev/dri:/dev/dri:rw \
 		--tmpfs "/home/$(CON_USER)/.aws/sso/cache:rw,noexec,nosuid,nodev,size=8m,mode=0700,uid=$(USER_UID),gid=$(USER_GROUP_GID)" \
+  		--tmpfs "/home/$(CON_USER)/.docker:rw,noexec,nosuid,nodev,size=1m,mode=0700,uid=$(USER_UID),gid=$(USER_GROUP_GID)" \
+      --tmpfs "/home/$(CON_USER)/.config/gh:rw,noexec,nosuid,nodev,size=1m,mode=0700,uid=$(USER_UID),gid=$(USER_GROUP_GID)" \
 		"$(IMAGE_NAME)"
 
 
@@ -391,6 +394,8 @@ rundock: info host-setup-docker-network
 		--volume /dev/dri:/dev/dri:rw \
 		--volume /var/run/docker.sock:/var/run/docker.sock \
 		--tmpfs "/home/$(CON_USER)/.aws/sso/cache:rw,noexec,nosuid,nodev,size=8m,mode=0700,uid=$(USER_UID),gid=$(USER_GROUP_GID)" \
+  		--tmpfs "/home/$(CON_USER)/.docker:rw,noexec,nosuid,nodev,size=1m,mode=0700,uid=$(USER_UID),gid=$(USER_GROUP_GID)" \
+      --tmpfs "/home/$(CON_USER)/.config/gh:rw,noexec,nosuid,nodev,size=1m,mode=0700,uid=$(USER_UID),gid=$(USER_GROUP_GID)" \
 		"$(IMAGE_NAME)"
 
 # ----------------------------------------------------------------------

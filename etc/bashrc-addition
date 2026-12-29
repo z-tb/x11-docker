@@ -181,8 +181,14 @@ if [[ -f "$HOME/.epassrc" && -r "$HOME/.epassrc" ]]; then
     source "$HOME/.epassrc"
 fi
 
-
 #------------------------------------------------------------------
 # use dark mode for all gtk widgets
 #------------------------------------------------------------------
 export GTK_THEME=Adwaita:dark
+
+#------------------------------------------------------------------
+# keep some of the obvious cut-and-paste creds out of bash history
+#------------------------------------------------------------------
+HISTCONTROL=ignoreboth
+HISTIGNORE='*AWS_*:*GITHUB_TOKEN*:*GH_TOKEN*:*ghp_*:*gho_*:*ghs_*:*github_pat_*:*DOCKER_*:*dckr_pat_*:*docker login*:*--password*:*-p *:*Authorization:*:*Bearer *:*SECRET*:*TOKEN*:*PASSWORD*:*API_KEY*'
+
