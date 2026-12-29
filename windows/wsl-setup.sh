@@ -137,6 +137,7 @@ elif [ "${SKEW#-}" -le 30 ]; then
     log.ok "System clock is accurate (off by ${SKEW}s)"
 else
     log.warn "System clock is off by ${SKEW}s (positive means behind)."
+    log.info "Why this matters: an incorrect time on a Linux host may affect package installation (apt rejects repositories whose signatures look not yet valid or expired)."
     if sudo hwclock -s 2>/dev/null; then
         log.info "Synced from the hardware clock"
     else
@@ -397,14 +398,21 @@ if [ ! -t 0 ]; then
     ssh_skip_warning
 else
     log.info "An SSH key and a running ssh-agent are required for this project."
-    read -r -p "Set up your SSH key and ssh-agent now? [Y/n] " ANSWER
+    # Look for an existing private key first (files named id_*, ignoring .pub)
+    EXISTING_KEY="$(ls "$HOME"/.ssh/id_* 2>/dev/null | grep -v '\.pub$' | head -n1)"
+    if [ -n "$EXISTING_KEY" ]; then
+        log.info "An SSH key already exists ($EXISTING_KEY). Remove it if you wish to generate a new one."
+        SSH_KEY="$EXISTING_KEY"
+        read -r -p "Set up ssh-agent with this key now? [Y/n] " ANSWER
+    else
+        read -r -p "Set up your SSH key and ssh-agent now? [Y/n] " ANSWER
+    fi
     case "${ANSWER:-Y}" in
         [Yy]*)
             # --- a. key ---
             run "Ensure ~/.ssh exists with mode 700" install -d -m 700 "$HOME/.ssh" || note_warn "Could not prepare ~/.ssh."
-            if ls "$HOME"/.ssh/id_* >/dev/null 2>&1; then
-                log.ok "Existing SSH key found: $(ls "$HOME"/.ssh/id_* | grep -v '\.pub$' | head -n1)"
-                SSH_KEY="$(ls "$HOME"/.ssh/id_* | grep -v '\.pub$' | head -n1)"
+            if [ -n "$EXISTING_KEY" ]; then
+                log.ok "Using the existing SSH key: $SSH_KEY"
             else
                 log.info "No SSH key found. Creating an ed25519 key."
                 log.info "You will be asked for a passphrase. Use one: it protects the key if the file is copied."
