@@ -465,23 +465,13 @@ BASHRC_EOF
                     fi
                 fi
 
-                # --- d. register a newly created public key with GitHub ---
-                #     (an existing key is assumed to be registered already; step e tests it)
+                # --- d. show a newly created public key (an existing key is left alone) ---
+                #     This script never connects to GitHub over SSH. Add the key to GitHub
+                #     only when you want SSH access there.
                 if [ -z "$EXISTING_KEY" ]; then
                     printf '\n%sYour PUBLIC key (safe to share):%s\n' "$BWHITE" "$RESET"
                     cat "${SSH_KEY}.pub"
-                    printf '\n%sAdd it to GitHub:%s https://github.com/settings/ssh/new\n' "$BWHITE" "$RESET"
-                    log.info "If your organization uses SSO, authorize the key for the org after adding it (Configure SSO)."
-                    read -r -p "Press Enter once the key is added to GitHub (or type 's' to skip the test): " SKIP_TEST
-                fi
-                # --- e. test GitHub ---
-                if [ "${SKIP_TEST:-}" != "s" ]; then
-                    GH_OUT="$(ssh -T git@github.com 2>&1 || true)"
-                    if echo "$GH_OUT" | grep -q "successfully authenticated"; then
-                        log.ok "GitHub SSH authentication works"
-                    else
-                        note_warn "GitHub SSH test did not succeed: $GH_OUT"
-                    fi
+                    log.info "When you want SSH access to GitHub, add it at https://github.com/settings/ssh/new (authorize it for your org if it uses SSO)."
                 fi
                 SSH_CONFIGURED=1
             fi
