@@ -134,6 +134,11 @@ ide-extensions-update:
 			git -C "$(IDE_EXT_DIR)" remote set-url origin "$(IDE_EXT_REPO)"; \
 		fi; \
 		git -C "$(IDE_EXT_DIR)" pull --ff-only || { echo "ERROR: could not update $(IDE_EXT_DIR)"; exit 1; }; \
+	elif [ -n "$$(ls -A "$(IDE_EXT_DIR)" 2>/dev/null)" ]; then \
+		printf '$(RED)ERROR: $(IDE_EXT_DIR) exists but is not a git checkout (for example empty stand-in policy files).$(RESET)\n'; \
+		printf '  To fetch the real policies: mv $(IDE_EXT_DIR) $(IDE_EXT_DIR).bak && make build\n'; \
+		printf '  To keep what is there:      make -o ide-extensions-update build\n'; \
+		exit 1; \
 	else \
 		printf '$(CYAN)Cloning $(IDE_EXT_REPO) into $(IDE_EXT_DIR)$(RESET)\n'; \
 		git clone --depth=1 "$(IDE_EXT_REPO)" "$(IDE_EXT_DIR)" || { echo "ERROR: could not clone $(IDE_EXT_REPO)"; exit 1; }; \
