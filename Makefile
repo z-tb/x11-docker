@@ -211,6 +211,75 @@ clean: stop
 connect:
 	docker exec -it $(CONTAINER_NAME) /bin/bash
 
+
+
+# ----------------------------------------------------------------------
+# Copy the host's /etc/resolv.conf into the running container(s) so DNS keeps
+# working after the host changes networks, without restarting the container.
+#
+# Why: on the kironet network the container resolves through Docker's built-in
+# resolver (127.0.0.11), which keeps forwarding to the DNS servers the host had
+# when the container started. This writes the host's current servers straight
+# into the container's /etc/resolv.conf (cat >, not mv: it is a bind mount).
+#
+# NOTE: the change lasts until the container restarts. The container will not
+# resolve other containers by name while it is in place. The host's servers
+# must be real addresses (not a local stub such as 127.0.0.53), and internal
+# (RFC1918) servers also need DOCKER_NETWORK_ARGS="--allow <ip>/32".
+# ----------------------------------------------------------------------
+.PHONY: dns-renew
+dns-renew:
+	@for c in $(CONTAINER_NAME) $(SOCK_CONTAINER); do \
+		if [ -n "$$(docker ps -q -f name=^$$c$$)" ]; then \
+			docker exec -i -u root $$c sh -c 'cat > /etc/resolv.conf' < /etc/resolv.conf \
+				&& printf '$(CYAN)DNS updated in %s$(RESET)\n' "$$c" \
+				|| printf '$(RED)DNS update failed in %s$(RESET)\n' "$$c"; \
+		else \
+			printf '$(YELLOW)%s is not running$(RESET)\n' "$$c"; \
+		fi; \
+	done
+
+# ----------------------------------------------------------------------
+# Offer to install the Kiro steering files from kiro-steering/ into the
+# container user's home ($(SRC_HOME)/.kiro/steering, which is
+# /home/$(CON_USER)/.kiro/steering in the container).
+#
+# A file is offered when it is missing from the destination ("new") or when its
+# content differs from the repo copy ("changed", for example the repo copy was
+# updated or you edited it in the container). Identical files are not offered,
+# so nothing is printed when everything matches. If you accept, a changed file
+# is overwritten after the old copy is saved next to it as <name>.~N~
+# (numbered backups, which Kiro ignores). If you decline, nothing is touched
+# and you are asked again next time. Skipped without a terminal.
+# Run on its own with: make kiro-steering
+# ----------------------------------------------------------------------
+STEERING_SRC     ?= kiro-steering
+STEERING_DST     ?= $(SRC_HOME)/.kiro/steering
+.PHONY: kiro-steering
+kiro-steering:
+	@if [ -d "$(STEERING_SRC)" ]; then \
+		todo=""; list=""; \
+		for f in "$(STEERING_SRC)"/*; do \
+			[ -f "$$f" ] || continue; \
+			b=$$(basename "$$f"); \
+			d="$(STEERING_DST)/$$b"; \
+			if [ ! -e "$$d" ]; then todo="$$todo $$b"; list="$$list $$b(new)"; \
+			elif ! cmp -s "$$f" "$$d"; then todo="$$todo $$b"; list="$$list $$b(changed)"; fi; \
+		done; \
+		if [ -n "$$todo" ]; then \
+			printf '$(YELLOW)Kiro steering files to install into %s:$(RESET)%s\n' "$(STEERING_DST)" "$$list"; \
+			if [ -t 0 ]; then \
+				printf 'Install them now? Changed files are backed up first. [y/N] '; read ans; \
+				case "$$ans" in \
+					[Yy]*) mkdir -p "$(STEERING_DST)" && \
+						for b in $$todo; do cp --backup=numbered "$(STEERING_SRC)/$$b" "$(STEERING_DST)/$$b" && printf '$(CYAN)Installed %s$(RESET)\n' "$$b"; done ;; \
+					*) echo "Skipped steering files." ;; \
+				esac; \
+			else \
+				echo "No terminal, skipping. Run: make kiro-steering"; \
+			fi; \
+		fi; \
+	fi
 # ----------------------------------------------------------------------
 # Run the container and start the interactive session for Kiro
 #
@@ -221,6 +290,8 @@ connect:
 # the container (including AI agents) can still read them while it is up.
 # ----------------------------------------------------------------------
 run: info host-setup-docker-network
+	@# Optional: offer to install the Kiro steering files (not a prerequisite, declining is fine)
+	@$(MAKE) --no-print-directory kiro-steering
 	@# Check if the base directory exists and print the requested colored messages
 	@if [ ! -d "$(SRC_HOME)" ]; then \
 		echo "\033[1;33mCreating directory $(SRC_HOME)\033[0m"; \
@@ -271,6 +342,8 @@ run: info host-setup-docker-network
 # SSO tokens never reach the bind-mounted home on disk. See the run target.
 # ----------------------------------------------------------------------
 rundock: info host-setup-docker-network
+	@# Optional: offer to install the Kiro steering files (not a prerequisite, declining is fine)
+	@$(MAKE) --no-print-directory kiro-steering
 	@# Check if the base directory exists and print the requested colored messages
 	@if [ ! -d "$(SRC_HOME)" ]; then \
 		echo "\033[1;33mCreating directory $(SRC_HOME)\033[0m"; \

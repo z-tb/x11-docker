@@ -96,6 +96,8 @@ case "$SCRIPT_DIR" in
     *)      log.ok "Repo is on the Linux filesystem ($SCRIPT_DIR)" ;;
 esac
 
+log.info "This script asks for sudo (administrator rights inside this Linux environment) to install packages and Docker, adding you to the docker group, and writing /etc/docker/daemon.json, /etc/wsl.conf and /etc/timezone."
+log.info "The script itself runs as your normal user. This will also ask to create your SSH key, configure ~/.bashrc, and clone the Kiro container repo."
 run "sudo access works" sudo -v || die "sudo is required."
 
 # ----------------------------------------------------------------------
