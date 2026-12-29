@@ -29,6 +29,12 @@ APP_PATH         ?= $(HOME)/apps/
 CONT_APP_MNT     ?= /apps
 
 # ----------------------------------------------------------------------
+# scratch directory shared with the container (host path and mount location)
+# ----------------------------------------------------------------------
+SCRATCH_PATH     ?= ./scratch
+CONT_SCRATCH_MNT ?= /scratch
+
+# ----------------------------------------------------------------------
 # User info
 # ----------------------------------------------------------------------
 USER_UID         := $(shell id -u)
@@ -51,6 +57,18 @@ CON_USER         ?= xdocker
 # Maintains persistence, only active in container so any docker content is meshed with runtime user content.
 # ----------------------------------------------------------------------
 SRC_HOME         ?= ./dockerhome
+
+# ----------------------------------------------------------------------
+# Host directories that host-dirs creates before the container starts, so
+# Docker does not create them as root. Separate entries with spaces, so the
+# paths themselves must not contain spaces.
+# ----------------------------------------------------------------------
+HOST_DIRS        ?= $(APP_PATH) \
+                    $(SRC_HOME)/.kiro \
+                    $(SRC_HOME)/bash \
+                    $(SRC_HOME)/.config/Kiro \
+                    $(SRC_HOME)/.ssh \
+                    $(SCRATCH_PATH)
 
 # ----------------------------------------------------------------------
 # Docker group for socket forwarding - if using Docker inside container
@@ -106,16 +124,57 @@ DOCKER_USER ?= $(USER_NAME)
 
 .PHONY: host-setup-docker-network run rundock
 
+# ----------------------------------------------------------------------
 # Creates the network if missing and applies the host firewall rules that
 # isolate it from RFC1918. If the network exists, the script prompts to clear
 # and re-apply the rules. Add extra flags with DOCKER_NETWORK_ARGS, for example
 # DOCKER_NETWORK_ARGS="--allow 192.168.1.53/32" to permit an internal DNS server.
+# ----------------------------------------------------------------------
 host-setup-docker-network:
 	@if [ -n "$(strip $(DOCKER_NETWORK))" ]; then \
 		printf '$(YELLOW)Running ./usr/local/bin/host-setup-docker-network.py with root access on Docker host.\nIf you prefer to set up $(BWHITE)$(DOCKER_NETWORK)$(YELLOW) manually, leave DOCKER_NETWORK empty and this step will be skipped.$(RESET)\n'; \
 		printf '$(CYAN)Setting up kiro docker network $(BWHITE)%s$(RESET)\n' "$(DOCKER_NETWORK)"; \
 		sudo python3 ./usr/local/bin/host-setup-docker-network.py "$(DOCKER_NETWORK)" $(DOCKER_NETWORK_ARGS); \
 	fi
+
+
+# ----------------------------------------------------------------------
+# Create the host directories that the run targets mount into the container.
+# They are created here, as the current user, so Docker does not create a
+# missing one as root. If a directory cannot be created, the target stops
+# with an error that names it, before any container or firewall work starts.
+# ----------------------------------------------------------------------
+.PHONY: host-dirs
+host-dirs:
+	@# Check if the base directory exists and print the requested colored messages
+	@if [ ! -d "$(SRC_HOME)" ]; then \
+		echo "\033[1;33mCreating directory $(SRC_HOME)\033[0m"; \
+	else \
+		echo "\033[1;32mDirectory $(SRC_HOME) already exists\033[0m"; \
+	fi
+	@for d in $(HOST_DIRS); do \
+		mkdir -p "$$d" || { printf '$(RED)ERROR: cannot create %s. Check the permissions on its parent directory.$(RESET)\n' "$$d"; exit 1; }; \
+	done
+
+
+# ----------------------------------------------------------------------
+# Run the firewall integration tests in tests/. It needs root, because
+# they create a temporary network namespace, and python3 with pytest
+# installed for root:
+# On Ubuntu and Debian: sudo apt install python3-pytest
+#
+# Extra pytest flags can be passed with PYTEST_ARGS, for example
+# make test PYTEST_ARGS="-k stale"
+# ----------------------------------------------------------------------
+PYTEST_ARGS ?=
+.PHONY: test
+test:
+	@if ! sudo python3 -c 'import pytest' 2>/dev/null; then \
+		printf '$(RED)pytest is not installed for root'"'"'s python3.$(RESET)\n'; \
+		printf '$(YELLOW)Install it with: sudo apt install python3-pytest$(RESET)\n'; \
+		exit 1; \
+	fi
+	sudo -E env "PATH=$$PATH" PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -p no:cacheprovider tests/ -v $(PYTEST_ARGS)
 
 # ----------------------------------------------------------------------
 # Update the ide-extensions repo (Kiro/VS Code extension policies)
@@ -300,17 +359,9 @@ kiro-steering:
 # the container (including AI agents) can still read them while it is up.
 # TODO: maybe start dbus and use gnome keyring?
 # ----------------------------------------------------------------------
-run: info host-setup-docker-network
+run: info host-dirs host-setup-docker-network
 	@# Optional: offer to install the Kiro steering files (not a prerequisite, declining is fine)
 	@$(MAKE) --no-print-directory kiro-steering
-	@# Check if the base directory exists and print the requested colored messages
-	@if [ ! -d "$(SRC_HOME)" ]; then \
-		echo "\033[1;33mCreating directory $(SRC_HOME)\033[0m"; \
-	else \
-		echo "\033[1;32mDirectory $(SRC_HOME) already exists\033[0m"; \
-	fi
-
-	@mkdir -p "$(SRC_HOME)/.kiro" "$(SRC_HOME)/bash" "$(SRC_HOME)/.config/Kiro" "$(SRC_HOME)/.ssh" ./scratch
 
 	@# Detect SSH Agent on the host and construct flags natively in Make variables
 	$(eval SSH_FORWARD_FLAGS := $(if $(SSH_AUTH_SOCK),--env SSH_AUTH_SOCK=$(SSH_AUTH_SOCK) --volume $(SSH_AUTH_SOCK):$(SSH_AUTH_SOCK),))
@@ -333,7 +384,7 @@ run: info host-setup-docker-network
 		--volume /tmp/.X11-unix:/tmp/.X11-unix:rw \
 		--volume "$(SRC_HOME):/home/$(CON_USER):rw" \
 		--volume "$(APP_PATH):$(CONT_APP_MNT):rw" \
-		--volume "./scratch:/scratch:rw" \
+		--volume "$(SCRATCH_PATH):$(CONT_SCRATCH_MNT):rw" \
 		--volume /etc/localtime:/etc/localtime:ro \
 		--volume /etc/timezone:/etc/timezone:ro \
 		--volume /dev/dri:/dev/dri:rw \
@@ -354,18 +405,9 @@ run: info host-setup-docker-network
 # NOTE: ~/.aws/sso/cache is mounted as a tmpfs (memory only) so the Kiro/AWS
 # SSO tokens never reach the bind-mounted home on disk. See the run target.
 # ----------------------------------------------------------------------
-rundock: info host-setup-docker-network
+rundock: info host-dirs host-setup-docker-network
 	@# Optional: offer to install the Kiro steering files (not a prerequisite, declining is fine)
 	@$(MAKE) --no-print-directory kiro-steering
-	@# Check if the base directory exists and print the requested colored messages
-	@if [ ! -d "$(SRC_HOME)" ]; then \
-		echo "\033[1;33mCreating directory $(SRC_HOME)\033[0m"; \
-	else \
-		echo "\033[1;32mDirectory $(SRC_HOME) already exists\033[0m"; \
-	fi
-
-	# Create some needed home directories in the container
-	@mkdir -p "$(SRC_HOME)/.kiro" "$(SRC_HOME)/bash" "$(SRC_HOME)/.config/Kiro" "$(SRC_HOME)/.ssh" ./scratch
 
 	@# Detect SSH Agent on the host and construct flags natively in Make variables
 	$(eval SSH_FORWARD_FLAGS := $(if $(SSH_AUTH_SOCK),--env SSH_AUTH_SOCK=$(SSH_AUTH_SOCK) --volume $(SSH_AUTH_SOCK):$(SSH_AUTH_SOCK),))
@@ -388,7 +430,7 @@ rundock: info host-setup-docker-network
 		--volume /tmp/.X11-unix:/tmp/.X11-unix:rw \
 		--volume "$(SRC_HOME):/home/$(CON_USER):rw" \
 		--volume "$(APP_PATH):$(CONT_APP_MNT):rw" \
-		--volume "./scratch:/scratch:rw" \
+		--volume "$(SCRATCH_PATH):$(CONT_SCRATCH_MNT):rw" \
 		--volume /etc/localtime:/etc/localtime:ro \
 		--volume /etc/timezone:/etc/timezone:ro \
 		--volume /dev/dri:/dev/dri:rw \

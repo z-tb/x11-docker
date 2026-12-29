@@ -29,6 +29,7 @@ import argparse
 import ipaddress
 import json
 import os
+import shlex
 import subprocess
 import sys
 
@@ -330,12 +331,31 @@ def rules_present(network_name, bridge):
 
 
 # ----------------------------------------------------------------------
-# Delete parent jump rules, flush, and destroy an iptables chain
+# Delete every rule, in any chain, that jumps to a given chain
 # ----------------------------------------------------------------------
-def remove_chain(parent_chain, target_chain, bridge):
-    """Remove the jump into target_chain, then empty and delete the chain."""
-    while jump_exists(parent_chain, bridge, target_chain):
-        iptables("-D", parent_chain, "-i", bridge, "-j", target_chain)
+def remove_references(target_chain):
+    """Delete every rule in every chain that jumps to target_chain.
+
+    A chain cannot be deleted while another rule still points at it. Those
+    rules are not always the ones we would expect. If the docker network was
+    recreated, an old jump may still name the previous bridge interface
+    (for example br-1a2b3c4d5e6f instead of br-kironet). So we do not match
+    on the interface. We read the current rules and delete every rule whose
+    last two words are "-j <target_chain>", wherever it lives.
+    """
+    for line in iptables("-S").stdout.splitlines():
+        words = shlex.split(line)
+        # Rule lines look like: -A <chain> <matches...> -j <target>
+        if words[:1] == ["-A"] and words[-2:] == ["-j", target_chain]:
+            iptables("-D", *words[1:])
+
+
+# ----------------------------------------------------------------------
+# Remove every reference to an iptables chain, then flush and delete it
+# ----------------------------------------------------------------------
+def remove_chain(target_chain):
+    """Remove all jumps into target_chain, then empty and delete the chain."""
+    remove_references(target_chain)
     if chain_exists(target_chain):
         iptables("-F", target_chain)
         iptables("-X", target_chain)
@@ -345,10 +365,12 @@ def remove_chain(parent_chain, target_chain, bridge):
 # Remove all custom network isolation firewall chains and rules
 # ----------------------------------------------------------------------
 def clear_rules(network_name, bridge):
+    """Remove the isolation chains and every jump into them for this network."""
     say(f"Clearing existing firewall rules for '{network_name}' ({bridge})")
     forward_chain, input_chain = chain_names(network_name)
-    remove_chain("DOCKER-USER", forward_chain, bridge)
-    remove_chain("INPUT", input_chain, bridge)
+    remove_chain(forward_chain)
+    remove_chain(input_chain)
+
 
 # ----------------------------------------------------------------------
 # Build and insert iptables isolation rules for container traffic
@@ -382,6 +404,20 @@ def apply_rules(network_name, bridge, allowed_cidrs):
         iptables("-A", input_chain, "-d", cidr, "-j", "ACCEPT")
     iptables("-A", input_chain, "-j", "DROP")
     iptables("-I", "INPUT", "1", "-i", bridge, "-j", input_chain)
+
+
+# ----------------------------------------------------------------------
+# Confirm the isolation rules are active after they were applied
+# ----------------------------------------------------------------------
+def verify_rules(network_name, bridge):
+    """Stop with an error unless both jump rules are in place.
+
+    apply_rules runs several iptables commands. This check confirms the end
+    result, so the caller never reports success with the isolation missing.
+    """
+    if not rules_present(network_name, bridge):
+        fail(f"firewall rules for '{network_name}' ({bridge}) are not active "
+             "after applying them")
 
 
 # ----------------------------------------------------------------------
@@ -421,6 +457,7 @@ def setup_new_network(args):
 
     clear_rules(args.network, bridge)  # remove leftovers from an older network
     apply_rules(args.network, bridge, args.allow)
+    verify_rules(args.network, bridge)
     say(f"Network '{args.network}' created and isolated from RFC1918", GREEN)
 
 
@@ -437,7 +474,8 @@ def refresh_existing_network(args):
     # Clear and re-apply rules
     clear_rules(args.network, bridge)
     apply_rules(args.network, bridge, args.allow)
-    
+    verify_rules(args.network, bridge)
+
     # Print status using args.network in the proper scope
     say(f"Rules re-applied for '{args.network}'", CYAN)
 # ----------------------------------------------------------------------

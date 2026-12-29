@@ -1,13 +1,14 @@
 # Dockerized X11 Environment for LLM/plugin isolation
 
-This project provides a Dockerized development environment capable of running X11 graphical applications from within the container. This allows for some sort of a security boundary around the appliation and data it has access to. I primarly use this as a DevOps environment so much of the tooling to support that work is included. Various LLM environments like Amazon Kiro IDE can be pulled in during build time. VS Code is pulled in which gives some isolation around their problematic plugin ecosystem. Much of this project was developed using LLM tooling.
+This project provides a Dockerized development environment capable of running X11 graphical applications from within the container. This allows for a containerized security boundary around the application and data it has access to. I primarily use this as a DevOps environment so much of the tooling to support that work is included. Various LLM environments like Amazon Kiro IDE can be pulled in during build time. VS Code is pulled in which gives some isolation around their problematic plugin ecosystem. Much of this project was developed using LLM tooling.
 
 The environment supports:
-* Host or virtual X11 forwarding
+* X11 forwarding from the host (a Xephyr version is on the `feature/xephyr-x11` branch)
 * Volume mounting for persistence
-* Optional IDE/LLM tooling (Kiro, Claude, Cursor, VS Code, etc)
+* Optional IDE/LLM tooling (Kiro, Claude, VS Code)
+* An isolated Docker network that cannot reach private networks (RFC1918) or the host
 
-This started as a project using [Xephyr](https://www.x.org/archive/X11R7.5/doc/man/man1/Xephyr.1.html#toc7) for a dedicated X display which is faster than VNC, but difficult to use cut-and-paste with. Using `ssh -X` to display remote X apps is fine too, but there can be some limitations and latency with the compression and ciphers. The X11 pass-through was the next idea so I've split this into two branches. It's really designed for those who need a consistent X11 environment (or one managed by a security team) for testing, development, or experimentation.  I am not sure this will work with Windows or Mac. It's more likely with Xephyr, less likely with X11 sockets.
+This started as a project using [Xephyr](https://www.x.org/archive/X11R7.5/doc/man/man1/Xephyr.1.html#toc7) for a dedicated X display which is faster than VNC, but difficult to use cut-and-paste with. Using `ssh -X` to display remote X apps is fine too, but there can be some limitations and latency with the compression and ciphers. The X11 pass-through was the next idea, so the Xephyr version now lives on the `feature/xephyr-x11` branch. It's really designed for those who need a consistent X11 environment (or one managed by a security team) for testing, development, or experimentation.  It runs on Linux and on Windows through WSL2 (see `windows/wsl-setup.sh`). macOS is untested.
 
 Sound support was originally available from the container also but it was added as a curiosity rather than out of need and haven't maintained it.
 
@@ -18,10 +19,11 @@ Sound support was originally available from the container also but it was added 
 This setup is designed for better isolation of applications and data instead of just running an application blindly on a host system and hoping everything is fine (you know, the way we've been doing it). Malicious extensions and plugins are becoming more common, and running an AI stack within easy reach of data is becoming commonplace. This project attempts to narrow the opportunities for those attack surfaces by isolating the data and application runtime inside a container.  
 
 That said, this is still subject to all the regular foot‑guns of Docker. Some steps that are taken to remedy some of the common docker problems:
-* A user account is created in the container using the build user UID/GID/USER so starting the container isn't just a root shell.
-* At runtime, the user running the container gets their home directory mounted (mostly) read‑only under `/mnt/home/$USER` for easier use of persistent data, permissions, user, group, etc.
-* The `~/.kiro` directory is mounted read‑write for persistence, as is the `/apps` directory.
+* A user account is created in the container at start-up (`xdocker` by default, set with `CON_USER`) using your host UID and GID, so starting the container isn't just a root shell.
+* Your real home directory is not mounted. The container gets its own home, `SRC_HOME` (default `./dockerhome`), mounted read-write at `/home/xdocker`. Files that need to persist, such as the `~/.kiro` settings, live there.
+* The `/apps` directory is mounted read-write from `APP_PATH` (default `$HOME/apps`) so you can work on projects.
 * The `sudo` package is installed to make it easier to administer/experiment/investigate inside the container
+* Credential directories are mounted as memory-only tmpfs, so tokens stored there are never written to the bind-mounted home on disk. This is a starting list and more locations may be added later. Today it covers `~/.aws/sso/cache`, `~/.docker` and `~/.config/gh`. The contents are lost when the container stops, so you sign in again on each start. Processes inside the container (including AI agents and extensions) can still read them while it is running, so this limits exposure at rest only. The mounts are the `--tmpfs` flags in the `run` and `rundock` targets of the Makefile.
 
 Be aware Docker itself introduces attack surfaces that could be exercised if malicious software runs inside the container; these vectors are becoming easier to exploit as automation and AI tools improve. Having isolation and consistency is a good first step for safe development workflows, but it is not a complete security boundary. Still, it's better than just trusting fate.
 
@@ -42,26 +44,22 @@ Lastly, there are many ways to butcher docker security in the interest of increa
 ---
 
 ## Features
-
-* Non-root user created in the container, matching host UID/GID to avoid permission issues.
+* Non-root user created in the container at start-up, matching your host UID/GID to avoid permission issues.
 * Passwordless sudo for the non-root user (adjustable if you prefer).
-* Optional installation of various add-ons eg: Amazon Kiro IDE (`WITH_KIRO=1`).
-* Forward X11 display to host
-* Volume mounts for `/apps`, home directories, and other persistent configuration.
+* Optional add-ons chosen with `WITH_*` variables, for example Amazon Kiro IDE (`WITH_KIRO=1`). See "Building the Docker Image".
+* Forward X11 display to host.
+* Volume mounts for `/apps`, `/scratch` and the container home directory.
 
-**Home directory mounts and symlinks (persistence):**
-* The build process creates a user inside the container with the same UID/GID as the builder.
-* The container expects the build user's home to be mounted under `/mnt/$USER_HOME` (host → container). The README/Makefile symlinks point the container user to those mount targets.
-* Symlinks created in the container. See `etc/bash.bashrc` for implementation (example):
-  * `~/.ssh` → `/mnt/$USER_HOME/.ssh` (intended to be mounted **read‑only** `:ro` for safety)
-* The `/apps` directory inside the container is mounted from the host (host `$HOME/apps` → container `/apps`) and is expected to be **read‑write** `:rw` so you can edit/build projects there.
-* Persistence and access semantics depend entirely on how you mount the host directories when running the container — some mounts in the examples are intended to be `:ro` and others `:rw`. Verify and adjust your run target flags to match your security and workflow needs.
-* The Makefile includes a series of variables prefixed with "WITH_". These are intended to enable/disable (1/0) the feature they reference.  If you want to maintain a persistent configuration for these, you can initialize .make in the current directory to declare what you want enabled or disabled. This allows future pulls not to conflict with changes made directly to the Makefile.  You can double check your config with `make info`
+**Home directory and mounts (persistence):**
+* The container user is created when the container starts, by `usr/local/bin/entrypoint.sh`, from the UID, GID and name that `make run` passes in. It is not created at build time.
+* `make run` mounts `SRC_HOME` (default `./dockerhome`) at `/home/xdocker`, read-write. Kiro settings and other files kept in the home directory persist there.
+* `$HOME/apps` on the host (`APP_PATH`) is mounted at `/apps`, read-write, so you can edit and build projects there.
+* `SCRATCH_PATH` (default `./scratch`, in the repository directory) is mounted at `/scratch`, read-write, for temporary files you want to share between the host and the container.
+* If the host has no SSH agent, the entrypoint tries to link `~/.ssh` to `/mnt/home/<user>/.ssh`. That path exists only if you mount it yourself.
+* All mounts are defined in the `run` and `rundock` targets of the Makefile. Edit them there if you need stricter access.
 
-**Important:** The host-side `$HOST_PATH` ($HOME/apps) directory declared in the Makefile **must exist** before running `make runm`, `make runx`, `make runx2` or `make xrunx` — Docker will create an empty directory when binding a host path that does not exist, but failing to intentionally create/prepare it may lead to surprises.
-
+**Note:** `make run` and `make rundock` first run `host-dirs`, which creates the host directories they mount (listed in `HOST_DIRS`) as your user. If a directory cannot be created, the command stops with an error that names it.
 ---
-
 ## Prerequisites
 
 * Docker installed on the host
@@ -69,51 +67,68 @@ Lastly, there are many ways to butcher docker security in the interest of increa
 ---
 
 ## Building the Docker Image
-
 Build the image with:
 
 ```bash
 make build
 ```
 
-This creates an image named `x11-image:latest`.
-
+This creates an image named `x11-image:latest`, built for your host user (UID, GID and user name are passed in as build arguments). The first step is `ide-extensions-update`, which clones the `ide-extensions` repo over HTTPS, so the build needs network access.
 To rebuild without cache:
 
 ```bash
 make rebuild
 ```
 
+Optional tools are chosen with `WITH_*` variables. For example:
+
+```bash
+# To keep your choices between pulls, put them in a `.make` file in this directory 
+# (for example `WITH_CLAUDE = 1`). Run `make info` to see the values in effect.
+make build WITH_CLAUDE=1 WITH_GOLANG=1
 ---
-
 ## Running the Docker Container
-
-### 1. Interactive shell (basic)
-
+### Interactive session
 ```bash
 make run
 ```
+  
+This starts a container named `x11-kiro` and opens a bash shell as the container user (`xdocker`). Before the container starts, `make run` does the following:
+* **Network setup.** It runs `host-setup-docker-network` with `sudo`, so you will be asked for your password. This creates the `kironet` Docker network and adds host firewall rules that block the container from reaching private networks (RFC1918) and the host. Run `make run DOCKER_NETWORK=` to skip this and use the default Docker network.
+* **Kiro steering files.** If the files in `kiro-steering/` are new or changed, it asks whether to install them.
+* **Host directories.** It creates the host directories it mounts: `$HOME/apps` (`APP_PATH`), the container home directory (`./dockerhome` by default, set with `SRC_HOME`) and the scratch directory (`SCRATCH_PATH`). If one cannot be created, it stops with an error naming it.
 
-Starts a container named `x11-test` with a bash shell.
+The container mounts the X11 socket, your home directory (`SRC_HOME`, at `/home/xdocker`), `$HOME/apps` (at `/apps`, set with `APP_PATH`) and `SCRATCH_PATH` (at `/scratch`, default `./scratch`). If an SSH agent is running on the host, it is forwarded into the container. The AWS SSO cache, `~/.docker` and `~/.config/gh` are memory-only (tmpfs), so tokens stored there are not written to disk and are lost when the container stops.
 
----
+The container is started with `--rm`, so it is deleted when you exit. Only the mounted directories keep their contents.
+
+To start Kiro inside the container, use `ks` (an alias for `kiro --no-sandbox`). Plain `kiro` will not start.
+
+### Docker-in-Docker session
+```bash
+make rundock
+```
+This is like `make run`, but also mounts the host's Docker socket, so Docker commands inside the container control the host's Docker. That gives the container a lot of access to the host. Use it for short sessions only. The container is named `x11-kiro-docksock`.
+
+### Refreshing DNS
+If the host's DNS servers change while a container is running (for example after connecting to a VPN), run `make dns-renew` to copy the current DNS servers on the host into the running containers. The change lasts until the container restarts.
+
 
 ## Stopping and Cleaning
-
 Stop the running container:
-
 ```bash
 make stop
 ```
-
-Remove container and image:
-
+Stop the Docker-in-Docker container:
+```bash
+make stopdock
+```
+Because containers are started with `--rm`, stopping one also removes it. To stop both containers and delete the image:
 ```bash
 make clean
 ```
-
+After `make clean` you need to run `make build` again before the next `make run`.
 ---
-
 ## Notes & tips
 
 * The Dockerfile targets **Ubuntu 24.04**.
@@ -126,16 +141,22 @@ make clean
 
 ## Makefile Targets Summary
 
-| Target      | Description |
-|-------------|------------|
-| `build`     | Build Docker image with default args |
-| `rebuild`   | Build Docker image without cache |
-| `run`       | Run container interactively |
-| `stop`      | Stop container |
-| `clean`     | Remove container and image |
-| `connect`   | Start interactive shell on running container |
-| `push`      | Push container to Dockerhub |
-| `info`      | Show Makefile target info |
-
+| Target                      | Description |
+|-----------------------------|-------------|
+| `build`                     | Build the Docker image using cached layers |
+| `rebuild`                   | Build the Docker image without cache |
+| `run`                       | Create the isolated network if needed, then run the container interactively and start Kiro |
+| `rundock`                   | Like `run`, with Docker-in-Docker access. Not for long sessions: it gives the container a lot of host root access |
+| `stop`                      | Stop the container |
+| `stopdock`                  | Stop the Docker-in-Docker container |
+| `clean`                     | Stop and remove the containers and the image |
+| `connect`                   | Start an interactive shell in the running container |
+| `host-dirs`                 | Create the host directories that `run` and `rundock` mount (`APP_PATH`, the container home, `SCRATCH_PATH`). Runs automatically before them and stops with an error if one cannot be created |
+| `host-setup-docker-network` | Create the `kironet` network and apply the host firewall rules that block RFC1918 and the host. Runs automatically before `run` and `rundock` |
+| `dns-renew`                 | Copy the host's current DNS servers into the running containers' `/etc/resolv.conf`. The change lasts until the container restarts |
+| `kiro-steering`             | Offer to install the steering files from `kiro-steering/` into `~/.kiro/steering`. Existing files are backed up first |
+| `ide-extensions-update`     | Clone or update the `ide-extensions` repo that the build copies into the image. Runs automatically before `build` and `rebuild` |
+| `test`                      | Run the firewall integration tests in `tests/` (needs root and `python3-pytest`) |
+| `push`                      | Tag the image and push it to Docker Hub |
+| `info`                      | Show the current build and run settings |
 ---
-
